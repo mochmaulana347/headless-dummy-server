@@ -110,6 +110,36 @@ def _stopped(stop_event):
     return bool(stop_event is not None and stop_event.is_set())
 
 
+def _merge_acct_stats(st, acct, login=None):
+    """Salin rank/exp/gold/cash dari paket acct ke dict stats (untuk GUI).
+
+    exp_start dicatat sekali di awal supaya GUI bisa menampilkan selisih
+    (exp yang didapat selama sesi). Balikkan True kalau exp berubah.
+    """
+    if not acct or st is None:
+        return False
+    s = acct.get("stats") or {}
+    try:
+        exp = int(s.get("exp") or 0)
+    except Exception:
+        exp = 0
+    if "exp_start" not in st:
+        st["exp_start"] = exp
+    old_exp = st.get("exp")
+    start = int(st.get("exp_start") or 0)
+    st.update({
+        "exp": exp,
+        "exp_gain": max(0, exp - start),
+        "rank": s.get("rank", st.get("rank", 0)),
+        "exp_base": s.get("base", st.get("exp_base", 0)),
+        "exp_next": s.get("next", st.get("exp_next", 0)),
+        "gold": acct.get("gold", st.get("gold", 0)),
+        "cash": acct.get("cash", st.get("cash", 0)),
+        "name": acct.get("name") or acct.get("login") or st.get("name") or login or "",
+    })
+    return old_exp is not None and exp != old_exp
+
+
 def run_bot(args, logger=None, stop_event=None, on_stats=None):
     """Jalankan satu akun: login -> (latihan) -> room -> match -> nembak.
 
@@ -121,6 +151,8 @@ def run_bot(args, logger=None, stop_event=None, on_stats=None):
     stats = {
         "phase": "login", "account": None, "shots": 0, "kills": 0, "bots": 0,
         "remaining": 0.0, "total": 0.0, "message": "",
+        "exp": 0, "exp_gain": 0, "rank": 0, "gold": 0, "cash": 0,
+        "exp_base": 0, "exp_next": 0, "name": "",
     }
     last_stats = [0.0]
 
@@ -176,8 +208,13 @@ def run_bot(args, logger=None, stop_event=None, on_stats=None):
             store.save()
 
     acct = client.acct or {}
-    emit("BOT", "login OK sebagai %s (gold=%s cash=%s)" % (
-        acct.get("name") or acct.get("login") or user, acct.get("gold"), acct.get("cash")))
+    _merge_acct_stats(stats, acct, user)
+    if acc is not None and client.acct:
+        store.save_profile(user, client.acct)
+    report(True, phase="login", account=user, message="login ok")
+    emit("BOT", "login OK sebagai %s (gold=%s cash=%s exp=%s)" % (
+        acct.get("name") or acct.get("login") or user, acct.get("gold"),
+        acct.get("cash"), (acct.get("stats") or {}).get("exp")))
 
     if acct.get("needNick") and args.nick:
         chk = client.check_nick(args.nick)
@@ -186,6 +223,10 @@ def run_bot(args, logger=None, stop_event=None, on_stats=None):
         else:
             client.set_nick(args.nick)
             acct = client.acct or acct
+            _merge_acct_stats(stats, acct, user)
+            if acc is not None and client.acct:
+                store.save_profile(user, client.acct)
+            report(True, phase="login", account=user, message="nick diset")
             emit("BOT", "nick diset: %s" % args.nick)
     elif acct.get("needNick"):
         emit("BOT", "peringatan: akun belum punya nick (pakai --nick <nama> untuk set)")
@@ -231,6 +272,10 @@ def run_bot(args, logger=None, stop_event=None, on_stats=None):
                 shots, kills = run_match(tb, str(tb.sid), weapon, dmg, args,
                                          args.training_seconds, emit=emit,
                                          stop_event=stop_event, on_stats=on_stats, stats=stats)
+                if tb.acct:
+                    _merge_acct_stats(stats, tb.acct, user)
+                    if acc is not None:
+                        store.save_profile(user, tb.acct)
                 emit("BOT", "latihan selesai: %d hit, ~%d kill" % (shots, kills))
                 tb.close()
             except Exception as exc:
@@ -244,6 +289,10 @@ def run_bot(args, logger=None, stop_event=None, on_stats=None):
             try:
                 client.connect_lobby(edge)
                 client.login(user, password)
+                if client.acct:
+                    _merge_acct_stats(stats, client.acct, user)
+                    if acc is not None:
+                        store.save_profile(user, client.acct)
                 emit("BOT", "status latihan sekarang (tr_st) = %s" % client.training_status())
             except Exception as exc:
                 emit("BOT", "gagal login ulang setelah latihan: %s" % exc)
@@ -342,7 +391,12 @@ def run_bot(args, logger=None, stop_event=None, on_stats=None):
         dmg, args.delay, args.seconds))
     shots, kills = run_match(battle, my_id, weapon, dmg, args, args.seconds,
                              emit=emit, stop_event=stop_event, on_stats=on_stats, stats=stats)
-    emit("BOT", "selesai: %d paket hit terkirim, ~%d kill" % (shots, kills))
+    if battle.acct:
+        _merge_acct_stats(stats, battle.acct, user)
+        if acc is not None:
+            store.save_profile(user, battle.acct)
+    emit("BOT", "selesai: %d paket hit terkirim, ~%d kill, exp +%s" % (
+        shots, kills, stats.get("exp_gain", 0)))
     report(True, phase="selesai", shots=shots, kills=kills, remaining=0.0, message="selesai")
     battle.close()
     client.close()
@@ -422,6 +476,12 @@ def run_match(battle, my_id, weapon, dmg, args, seconds,
                 emit("BOT", "GO!")
             elif t == "round":
                 emit("BOT", "round: %s" % str(ev)[:120])
+            elif t == "acct":
+                acct_now = ev.get("acct") or getattr(battle, "acct", None)
+                if _merge_acct_stats(st, acct_now, getattr(battle, "nick", None)):
+                    emit("BOT", "exp sekarang: %s (rank %s)" % (
+                        st.get("exp"), st.get("rank")))
+                report(True, phase=st.get("phase") or "match")
 
         # kabari server kalau aset siap; ulangi sampai dapat 'go'
         if not go_seen and now >= next_loaded and loaded_sent < 8:
@@ -572,7 +632,9 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
     """
     emit = logger or log
     stats = {"phase": "login", "account": None, "shots": 0, "kills": 0, "bots": 0,
-             "remaining": 0.0, "total": 0.0, "message": ""}
+             "remaining": 0.0, "total": 0.0, "message": "",
+             "exp": 0, "exp_gain": 0, "rank": 0, "gold": 0, "cash": 0,
+             "exp_base": 0, "exp_next": 0, "name": ""}
     last_stats = [0.0]
 
     def report(force=False, **kw):
@@ -687,7 +749,14 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                 return 0
             hosts[cred["user"]] = _connect_login(cred, args.platform, plog, stop_event)
         main_c = hosts[main_login]
-        report(True, phase="room", message="buat room GB")
+        if main_c.acct:
+            _merge_acct_stats(stats, main_c.acct, main_login)
+        for cred in creds:
+            hc = hosts.get(cred["user"])
+            if hc is not None and hc.acct and store.find(cred["user"]) is not None:
+                store.save_profile(cred["user"], hc.acct)
+        report(True, phase="room", account=main_login, message="buat room GB",
+               shots=0, kills=0, remaining=float(args.seconds), total=float(args.seconds))
 
         # 3) akun utama bikin room terkunci (password) supaya cuma dummy kita
         #    yang masuk — bukan pemain random
@@ -961,9 +1030,14 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                     elif t == "acct":
                         acct_now = ev.get("acct") or {}
                         if acct_now:
-                            emit("BOT", "acct utama: gold=%s exp=%s"
-                                 % (acct_now.get("gold"),
-                                    (acct_now.get("stats") or {}).get("exp")))
+                            _merge_acct_stats(stats, acct_now, main_login)
+                            st_now = acct_now.get("stats") or {}
+                            emit("BOT", "acct utama: gold=%s exp=%s (+%s)"
+                                 % (acct_now.get("gold"), st_now.get("exp"),
+                                    stats.get("exp_gain", 0)))
+                            report(True, phase="match", account=main_login)
+                            if store.find(main_login) is not None:
+                                store.save_profile(main_login, acct_now)
             # kirim loaded (beberapa kali) ke semua akun
             if now >= next_loaded:
                 for uname, tb in battles.items():
@@ -1041,14 +1115,19 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                         pass
             time.sleep(0.01)
 
-        emit("BOT", "GB selesai: %d hit, %d kill (dummy mati %d kali)" % (shots, kills, deaths))
-        report(True, phase="selesai", shots=shots, kills=kills,
-               remaining=0.0, message="selesai")
+        emit("BOT", "GB selesai: %d hit, %d kill (dummy mati %d kali), exp +%s"
+             % (shots, kills, deaths, stats.get("exp_gain", 0)))
         # akun utama terbaru (kalau server mengirim update acct)
         if main_b.acct:
+            _merge_acct_stats(stats, main_b.acct, main_login)
+            if store.find(main_login) is not None:
+                store.save_profile(main_login, main_b.acct)
             stats_now = (main_b.acct.get("stats") or {})
-            emit("BOT", "akun utama sekarang: gold=%s exp=%s"
-                 % (main_b.acct.get("gold"), stats_now.get("exp")))
+            emit("BOT", "akun utama sekarang: gold=%s exp=%s (+%s)"
+                 % (main_b.acct.get("gold"), stats_now.get("exp"),
+                    stats.get("exp_gain", 0)))
+        report(True, phase="selesai", shots=shots, kills=kills,
+               remaining=0.0, message="selesai")
         return 0
     finally:
         for tb in battles.values():

@@ -28,7 +28,7 @@ Tidak — kecuali satu hal: **captcha pendaftaran akun baru**.
 
 | File | Fungsi |
 | --- | --- |
-| `pbmobile/gui.py` | GUI Tkinter: login manual, pilih akun utama/dummy, buat akun dummy (email otomatis) |
+| `pbmobile/gui.py` | GUI Tkinter: ringkasan akun & EXP, login manual, kelola akun utama/dummy, buat & daftar akun dummy, monitor bot beranimasi |
 | `pbmobile/protocol.py` | Protokol pbmobile.ch: lobby, login/daftar, room, latihan, battle, frame biner `st`, paket `hit` |
 | `pbmobile/ws.py` | WebSocket `wss://` minimal (RFC 6455) tanpa library luar |
 | `pbmobile/accounts.py` | Penyimpanan akun (`accounts.json`, sudah di-gitignore) + generator ID/email/password dummy |
@@ -154,60 +154,58 @@ cd headless-dummy-server
 python -m pbmobile.gui
 ```
 
-Alurnya:
+Alurnya (menu di kiri, panel log di bawah):
 
-1. **Tab Login** — isi ID + password, pilih peran **Akun utama** atau **Dummy**,
-   lalu klik *Login ke pbmobile.ch*. Kalau berhasil, data akun (gold, cash, rank,
-   senjata) muncul dan akun tersimpan di `accounts.json` dengan perannya. Kalau
-   peran utama dipilih, akun utama sebelumnya otomatis turun jadi dummy (utama
-   cuma satu). Tombol *Atur nick* untuk akun baru yang belum punya nick.
-2. **Tab Akun Dummy (auto email)** — klik *Generate kredensial dummy* untuk
-   membuat ID `dmy` + email acak + password tanpa verifikasi. Isi jumlah dulu
-   kalau mau bikin banyak sekaligus (1–100).
-   - *Daftar otomatis (Playwright)*: mendaftarkan semua dummy; captcha Turnstile
-     diambil otomatis lewat browser headless. Butuh sekali pasang:
-     `pip install playwright` lalu `playwright install chromium`.
-   - *Daftar manual lewat browser*: ID/email/password disalin ke clipboard dan
-     pbmobile.ch terbuka; klik DAFTAR di browser, isi kredensial itu, lalu tekan
-     *Cek login & simpan*. Cara ini selalu bisa walau tanpa Playwright.
-   - *Cek login & simpan*: memastikan akun benar-benar valid di server lalu
-     menandainya terdaftar.
-3. **Tab ▶ Jalankan Bot** — tab utama buat jalanin bot tanpa command line:
-   - **Akun**: pilih akun dari daftar (utama/dummy), ketik manual, atau
-     `★ Semua akun dummy (batch)` untuk menjalankan semua dummy terdaftar
-     satu per satu.
-   - **Mode bot** (pilih salah satu):
-     - *GB (cari EXP)* — **room khusus akun kamu sendiri**: akun utama bikin
-       room terkunci (sandi acak 4 karakter), lalu akun-akun dummy masuk ke
-       room itu sesuai peran: **dummy musuh** (tim lawan, ditembak akun utama,
-       minimal 1) dan **dummy teman** (satu tim dengan akun utama, cuma pengisi
-       supaya syarat minimal pemain terpenuhi, misal mode yang wajib 4v4:
-       1 utama + 3 teman vs 4 musuh). Dummy diam lalu respawn otomatis, tidak
-       ada pemain random yang ikut. Semua akun otomatis kirim PRONTO (ready)
-       supaya host bisa start — server menolak start sebelum tim lawan PRONTO.
-       Default preset: Kill Confirmed 50 kill, map Construction, 5 menit,
-       1 musuh + 0 teman (1v1). Mode/map/kills/menit room bisa diatur.
-     - *Room AI* — bot bikin room sendiri lalu main lawan N bot (tanpa nunggu
-       pemain lain; paling gampang, langsung jalan).
+1. **Ringkasan** — kartu status: akun utama (nama, pangkat, bar EXP, gold,
+   cash, senjata), jumlah akun dummy terdaftar/total, dan sesi bot (waktu
+   berjalan, hit, kill, EXP sesi). Kartu bisa diklik untuk pindah halaman,
+   plus daftar aktivitas terakhir dan tombol preset cepat.
+2. **Akun** — login manual (ID + password, pilih peran **Utama** atau
+   **Dummy**, atau isi dari akun utama) dan daftar semua akun. Klik akun untuk
+   melihat detail di panel kanan: pangkat (nama rank pbmobile.ch), bar EXP
+   dengan persen (`exp / next`), gold, cash, senjata + damage, K/D, headshot,
+   jumlah match/menang, email, status terdaftar, login terakhir, perangkat.
+   Data ini tersimpan di `accounts.json` (`profile`) setiap kali login atau
+   bot selesai. Tombol: jadikan utama/dummy, salin ID, jalankan bot, hapus,
+   muat ulang. Peran utama hanya satu; akun utama lama otomatis jadi dummy.
+   *Atur nick* untuk akun baru yang belum punya nick.
+3. **Akun Dummy** — buat akun dummy (ID `dmy` + email acak + password, tanpa
+   verifikasi), 1–100 sekaligus. Ringkasan total/terdaftar/belum plus progress.
+   - *Daftar otomatis*: Playwright mengambil token captcha Turnstile; butuh
+     sekali pasang `pip install playwright` lalu `playwright install chromium`.
+   - *Daftar manual*: kredensial disalin ke clipboard dan pbmobile.ch dibuka;
+     daftar di browser, lalu tekan *Cek login & simpan*.
+   - *Cek login & simpan*: memastikan akun valid di server lalu menandai terdaftar.
+4. **Jalankan Bot** — konfigurasi di kiri, monitor live di kanan:
+   - **Akun**: pilih dari daftar, ketik manual, atau `Semua akun dummy (batch)`
+     untuk menjalankan semua dummy terdaftar satu per satu.
+   - **Mode bot** (pilihan kartu):
+     - *GB (cari EXP)* — room khusus akun kamu sendiri: akun utama bikin room
+       terkunci (sandi acak 4 karakter), akun dummy masuk sesuai peran:
+       **dummy musuh** (tim lawan, ditembak akun utama, minimal 1) dan
+       **dummy teman** (satu tim dengan utama, pengisi syarat minimal pemain
+       seperti 4v4: 1 utama + 3 teman vs 4 musuh). Dummy diam lalu respawn
+       otomatis, tanpa pemain random. Semua akun kirim PRONTO (ready) sebelum
+       host start. Default preset: Kill Confirmed 50 kill, map Construction,
+       5 menit, 1 musuh + 0 teman (1v1).
+     - *Room AI* — bikin room sendiri lalu lawan N bot.
      - *Room publik* — otomatis masuk room yang sedang menunggu.
      - *Room tertentu* — masuk ke ID room yang diisi.
-     - *Latihan akun baru* — partida 3 menit vs bot untuk membuka gerbang akun
-       baru (setelah selesai `tr_st` jadi 0).
-   - **Opsi**: jumlah bot lawan, lama bot (detik), map, mode main (dm/bomb),
-     kills, menit match, dummy musuh (min 1), dummy teman (se tim utama),
-     damage (kosong = otomatis dari senjata akun), jeda hit, jarak maksimal,
-     sisipkan headshot, dan nick (akun baru).
-   - Tombol **▶ Jalankan Bot** / **■ Stop** + preset cepat (`💰 GB 1v1`,
-     `💰 GB 4v4`, `⚡ AI 60s`, `🌐 Publik`, `🎓 Latihan`).
-   - Panel **Status bot**: progress bar countdown, jumlah Hit / Kill / bot host
-     yang di-update live.
-   - **Log interaktif**: berwarna per jenis pesan (kirim/terima protokol, hit,
-     kill, error, OK), ada timestamp, kilat highlight saat hit/kill, indikator
-     `● LIVE` berdenyut + spinner saat bot jalan, filter "Tampilkan paket
-     protokol", tombol Salin log / Bersihkan, dan auto-scroll.
-4. **Tab Daftar Akun** — semua akun tersimpan; bisa login, set/jadikan utama,
-   jadikan dummy, salin ID+password, jalankan bot akun itu, atau hapus. Akun
-   dummy yang belum terdaftar ditandai "belum".
+     - *Latihan akun* — partida 3 menit vs bot untuk membuka gerbang akun baru
+       (setelah selesai `tr_st` jadi 0).
+   - **Parameter**: jumlah bot, lama (detik), damage (kosong = otomatis dari
+     senjata), jeda hit, jarak maks, kills, menit match, map, mode room,
+     dummy musuh, dummy teman, sisipkan headshot, nick.
+   - Tombol **Jalankan Bot** / **Stop** + preset (`GB 1v1`, `GB 4v4`, `AI 60s`,
+     `Publik`, `Latihan`).
+   - **Monitor**: progress bar + waktu berjalan/sisa, tile Hit / Kill / EXP
+     sesi (pertambahan + total) / peserta dengan angka beranimasi, grafik laju
+     hit, daftar **Proses akun** (Login → Cek latihan → Room → Siap & mulai →
+     Match → Selesai) dengan tahap aktif berdenyut, dan daftar peserta (Utama /
+     Musuh / Teman) yang menyorot akun yang sedang jalan.
+   - **Log**: panel bawah berwarna per jenis pesan (protokol, hit/kill, error,
+     OK), timestamp, kilat saat hit/kill, indikator LIVE berdenyut, filter
+     Protokol, auto-scroll, Salin, Bersihkan, dan Perbesar/Perkecil.
 
 Catatan penting untuk akun dummy baru: setelah daftar, server minta
 1) pilih nick (`setnick`), dan 2) selesaikan **partida latihan 3 menit** vs bot

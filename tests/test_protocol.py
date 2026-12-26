@@ -99,6 +99,36 @@ class TestAccounts(unittest.TestCase):
             self.assertTrue(store2.find(a["id"])["registered"])
             self.assertEqual(len(store2.accounts), 2)
 
+    def test_profile_and_exp_merge(self):
+        from pbmobile import bot as botmod
+        acct = {
+            "login": "dmyx", "name": "Korban", "gold": 120, "cash": 5,
+            "equip": {"1": "k2", "red": "redbulls"},
+            "stats": {"rank": 4, "exp": 1200, "base": 1000, "next": 2000,
+                      "kills": 10, "deaths": 2, "heads": 3, "matches": 4, "wins": 2},
+        }
+        prof = accounts.profile_from_acct(acct, "dmyx")
+        self.assertEqual(prof["name"], "Korban")
+        self.assertEqual(prof["rank"], 4)
+        self.assertEqual(prof["exp"], 1200)
+        self.assertEqual(prof["weapon"], "k2")
+        self.assertEqual(prof["kills"], 10)
+        with tempfile.TemporaryDirectory() as tmp:
+            store = accounts.AccountStore(os.path.join(tmp, "accounts.json"))
+            store.upsert("dmyx", "pw", role=accounts.ROLE_UTAMA)
+            saved = store.save_profile("dmyx", acct)
+            self.assertEqual(saved["exp"], 1200)
+            self.assertEqual(store.find("dmyx")["profile"]["rank"], 4)
+        st = {}
+        self.assertFalse(botmod._merge_acct_stats(st, acct, "dmyx"))
+        self.assertEqual(st["exp"], 1200)
+        self.assertEqual(st["exp_gain"], 0)
+        acct2 = dict(acct, stats=dict(acct["stats"], exp=1350))
+        self.assertTrue(botmod._merge_acct_stats(st, acct2, "dmyx"))
+        self.assertEqual(st["exp"], 1350)
+        self.assertEqual(st["exp_gain"], 150)
+        self.assertEqual(botmod._merge_acct_stats(st, None, "dmyx"), False)
+
 
 class TestProtocolHelpers(unittest.TestCase):
     def test_weapon_item_from_acct(self):

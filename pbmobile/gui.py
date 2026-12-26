@@ -1,30 +1,25 @@
 """GUI Python (Tkinter) untuk PBMobile Headless.
 
-Fitur:
-  - Login manual ke pbmobile.ch, pilih peran akun utama / dummy
-  - Buat akun dummy (ID + email acak tanpa verifikasi) dan daftar (otomatis
-    lewat Playwright atau manual lewat browser)
-  - Jalankan bot dengan beberapa mode (room AI vs bot, room publik, room
-    tertentu, latihan akun baru, atau batch semua akun dummy) + tombol Stop
-  - Log interaktif berwarna + animasi (spinner, pulse, progress bar, kilat
-    saat hit/kill)
+Halaman: Ringkasan, Jalankan Bot, Akun, Dummy + panel log bawah.
+Semua proses lewat WebSocket pbmobile.ch; browser hanya untuk captcha daftar.
 
 Jalankan dari folder repo:
     python -m pbmobile.gui
 """
+import math
 import queue
 import threading
 import time
 import tkinter as tk
+import tkinter.font as tkfont
 import webbrowser
 from tkinter import messagebox, simpledialog, ttk
 
 from . import bot as botmod
-from .accounts import AccountStore, ROLE_DUMMY, ROLE_UTAMA
+from .accounts import AccountStore, ROLE_DUMMY, ROLE_UTAMA, profile_from_acct
 from .protocol import AuthError, PMClient, make_device, make_fp, weapon_damage, weapon_item
 
 SITE = "https://pbmobile.ch/"
-SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 
 # daftar map dari pb.js pbmobile.ch
 MAPS = [
@@ -65,80 +60,618 @@ MODE_LABELS = ["%s — %s" % (mid, ROOM_MODES[mid]["label"]) for mid in ROOM_MOD
 def mode_id(label):
     return str(label or "dm").split(" — ")[0].split(" ")[0].strip()
 
-# warna tema gelap
-BG = "#0d1117"
-PANEL = "#161b22"
-FIELD = "#010409"
-FG = "#e6edf3"
-DIM = "#8b949e"
-ACCENT = "#58a6ff"
+
+# nama pangkat dari /static/game/ranks.json pbmobile.ch (index = stats.rank)
+RANK_NAMES = [
+    "Novato", "Private Rank 1", "Soldado", "Cabo", "Sargento",
+    "Terceiro-Sargento 1", "Terceiro-Sargento 2", "Terceiro-Sargento 3",
+    "Segundo-Sargento 1", "Segundo-Sargento 2", "Segundo-Sargento 3", "Segundo-Sargento 4",
+    "Primeiro-Sargento 1", "Primeiro-Sargento 2", "Primeiro-Sargento 3",
+    "Primeiro-Sargento 4", "Primeiro-Sargento 5",
+    "Segundo-Tenente 1", "Segundo-Tenente 2", "Segundo-Tenente 3", "Segundo-Tenente 4",
+    "Primeiro-Tenente 1", "Primeiro-Tenente 2", "Primeiro-Tenente 3",
+    "Primeiro-Tenente 4", "Primeiro-Tenente 5",
+    "Capitão 1", "Capitão 2", "Capitão 3", "Capitão 4", "Capitão 5",
+    "Captain Rank 2", "Captain Rank 3", "Captain Rank 4",
+    "Major Rank 1", "Major Rank 2",
+    "Tenente Coronel 1", "Tenente Coronel 2", "Tenente Coronel 3",
+    "Tenente Coronel 4", "Tenente Coronel 5",
+    "Coronel 1", "Coronel 2", "Coronel 3", "Coronel 4", "Coronel 5",
+    "General de Brigada", "General de Divisão", "General de Exército",
+    "General", "Herói de Guerra", "Hero", "Beginner", "GM", "MOD", "",
+    "Striker", "Hitman", "Destroyer", "Hunter", "Sniper",
+]
+
+# palet tema gelap
+BG = "#0b0f16"
+SIDEBAR = "#0e131c"
+PANEL = "#121925"
+PANEL_HI = "#182231"
+FIELD = "#0c121b"
+BORDER = "#1e2a3a"
+FG = "#e8eef7"
+DIM = "#8190a5"
+FAINT = "#4f5d70"
+ACCENT = "#4c9aff"
+ACCENT_DIM = "#1d3a5f"
 GREEN = "#3fb950"
-YELLOW = "#ffd166"
-RED = "#ff7b72"
+GREEN_DIM = "#1f4d2b"
+YELLOW = "#e3b341"
+RED = "#f85149"
+RED_DIM = "#5a2323"
+PURPLE = "#a371f7"
+
+UI_FONT = "TkDefaultFont"
+MONO_FONT = "TkFixedFont"
+
+
+def font(size=10, weight="normal"):
+    return (UI_FONT, size, weight)
+
+
+def mfont(size=9, weight="normal"):
+    return (MONO_FONT, size, weight)
+
 
 # warna per jenis baris log
 TAG_COLORS = {
-    "->": "#58a6ff",     # paket dikirim
-    "<-": "#8b949e",     # paket diterima
+    "->": "#5b8def",     # paket dikirim
+    "<-": "#687a91",     # paket diterima
     "!": RED,
-    "BOT": "#c9d1d9",
+    "BOT": "#a9b8cc",
     "KILL": YELLOW,
     "HIT": "#7ee787",
     "OK": GREEN,
     "GUI": "#79c0ff",
-    "SYS": DIM,
+    "SYS": "#5f6f84",
     "ERR": RED,
 }
 TAG_BOLD = ("KILL", "ERR", "OK")
 PROTO_TAGS = ("->", "<-")
+CATEGORY = {
+    "->": "proto", "<-": "proto",
+    "HIT": "event", "KILL": "event", "OK": "event",
+    "ERR": "error", "!": "error",
+    "BOT": "bot", "GUI": "bot", "SYS": "sys",
+}
+
+PHASE_STEP = {
+    "login": 0, "latihan": 1, "room": 2, "tim": 3, "tunggu": 3,
+    "match": 4, "selesai": 6,
+}
+STEPS = ["Login", "Cek latihan", "Room", "Siap & mulai", "Match", "Selesai"]
+
+
+def blend(c1, c2, t):
+    """Campur dua warna hex (#rrggbb), t=0 -> c1, t=1 -> c2."""
+    t = max(0.0, min(1.0, float(t)))
+    try:
+        a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
+        b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
+    except Exception:
+        return c1
+    return "#%02x%02x%02x" % tuple(
+        int(round(a[i] + (b[i] - a[i]) * t)) for i in range(3))
+
+
+def round_rect_points(x1, y1, x2, y2, r):
+    r = max(0.0, min(r, (x2 - x1) / 2.0, (y2 - y1) / 2.0))
+    return [
+        x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r,
+        x2, y2 - r, x2, y2, x2 - r, y2, x1 + r, y2,
+        x1, y2, x1, y2 - r, x1, y1 + r, x1, y1,
+    ]
+
+
+def fmt_num(n):
+    try:
+        return "{:,}".format(int(round(float(n)))).replace(",", ".")
+    except Exception:
+        return str(n)
+
+
+def fmt_time(sec):
+    try:
+        sec = max(0.0, float(sec))
+    except Exception:
+        sec = 0.0
+    m, s = divmod(int(sec), 60)
+    return "%02d:%02d" % (m, s)
+
+
+def rank_label(rank):
+    try:
+        r = int(rank)
+    except Exception:
+        return "-"
+    name = RANK_NAMES[r] if 0 <= r < len(RANK_NAMES) else ""
+    return ("%s · Rank %d" % (name, r)) if name else "Rank %d" % r
+
+
+def exp_percent(prof):
+    if not prof:
+        return 0.0
+    try:
+        base = float(prof.get("base") or 0)
+        nxt = float(prof.get("next") or 0)
+        exp = float(prof.get("exp") or 0)
+    except Exception:
+        return 0.0
+    if nxt > base:
+        return max(0.0, min(100.0, 100.0 * (exp - base) / (nxt - base)))
+    return 100.0 if nxt > 0 else 0.0
 
 
 def short_acct(acct):
     if not acct:
         return "(data akun kosong)"
     stats = acct.get("stats") or {}
-    equip = acct.get("equip") or {}
-    wname = equip.get("1") or "-"
-    parts = [
-        "nama: %s" % (acct.get("name") or acct.get("login") or "-"),
-        "gold: %s" % acct.get("gold", 0),
-        "cash: %s" % acct.get("cash", 0),
-        "rank: %s" % stats.get("rank", 0),
-        "exp: %s" % stats.get("exp", 0),
-        "senjata: %s (%s, dmg %s)" % (wname, weapon_item(acct), weapon_damage(acct)),
-    ]
-    if acct.get("needNick"):
-        parts.append("nick belum dipilih")
-    return " | ".join(parts)
+    return "%s · %s · EXP %s · gold %s · cash %s · senjata %s" % (
+        acct.get("name") or acct.get("login") or "-",
+        rank_label(stats.get("rank")), fmt_num(stats.get("exp") or 0),
+        fmt_num(acct.get("gold") or 0), fmt_num(acct.get("cash") or 0),
+        (acct.get("equip") or {}).get("1") or "-")
+
+
+# ---------------- widget kustom ----------------
+class ProgressBar(tk.Canvas):
+    """Progress bar rata dengan animasi halus; value 0..100."""
+
+    def __init__(self, master, height=6, color=ACCENT, **kw):
+        super().__init__(master, height=height, bg=PANEL, highlightthickness=0,
+                         bd=0, **kw)
+        self.color = color
+        self._val = 0.0
+        self._shown = 0.0
+        self._target = 0.0
+        self.bind("<Configure>", lambda _e: self._draw())
+
+    def configure(self, cnf=None, **kw):
+        if isinstance(cnf, dict):
+            kw = dict(cnf, **kw)
+            cnf = None
+        if "value" in kw:
+            try:
+                v = float(kw.pop("value"))
+            except Exception:
+                v = 0.0
+            self._val = max(0.0, min(100.0, v))
+            self._target = self._val
+        if "color" in kw:
+            self.color = kw.pop("color")
+        super().configure(cnf, **kw)
+        self._draw()
+
+    config = configure
+
+    def __getitem__(self, key):
+        if key == "value":
+            return self._val
+        return super().__getitem__(key)
+
+    def set_value(self, v, animate=True):
+        try:
+            v = float(v)
+        except Exception:
+            v = 0.0
+        self._val = max(0.0, min(100.0, v))
+        self._target = self._val
+        if not animate:
+            self._shown = self._val
+            self._draw()
+
+    def step_anim(self, dt=0.28):
+        diff = self._target - self._shown
+        if abs(diff) > 0.04:
+            self._shown += diff * dt
+            self._draw()
+        elif self._shown != self._target:
+            self._shown = self._target
+            self._draw()
+
+    def _draw(self):
+        try:
+            w = self.winfo_width()
+            h = self.winfo_height()
+        except Exception:
+            return
+        if w <= 1:
+            return
+        self.delete("all")
+        r = h / 2.0
+        self.create_polygon(round_rect_points(0, 0, w, h, r), smooth=True,
+                            fill=BORDER, outline="")
+        pct = max(0.0, min(100.0, self._shown))
+        if pct > 0:
+            fill_w = max(h, w * pct / 100.0) if pct > 0 else h
+            fill_w = min(w, fill_w)
+            self.create_polygon(round_rect_points(0, 0, fill_w, h, r),
+                                smooth=True, fill=self.color, outline="")
+
+
+class Sparkline(tk.Canvas):
+    """Grafik kecil laju hit untuk monitor bot."""
+
+    def __init__(self, master, height=34, color=ACCENT, **kw):
+        super().__init__(master, height=height, bg=PANEL, highlightthickness=0,
+                         bd=0, **kw)
+        self.color = color
+        self.samples = []
+        self.max_n = 48
+        self.bind("<Configure>", lambda _e: self._draw())
+
+    def add(self, v):
+        try:
+            v = max(0.0, float(v))
+        except Exception:
+            v = 0.0
+        self.samples.append(v)
+        if len(self.samples) > self.max_n:
+            self.samples = self.samples[-self.max_n:]
+        self._draw()
+
+    def clear(self):
+        self.samples = []
+        self._draw()
+
+    def _draw(self):
+        try:
+            w = self.winfo_width()
+            h = self.winfo_height()
+        except Exception:
+            return
+        if w <= 1:
+            return
+        self.delete("all")
+        for i in (1, 2):
+            y = h * i / 3.0
+            self.create_line(0, y, w, y, fill=BORDER)
+        if len(self.samples) < 2:
+            return
+        peak = max(1.0, max(self.samples))
+        n = len(self.samples)
+        pts = []
+        for i, v in enumerate(self.samples):
+            x = w * i / float(self.max_n - 1)
+            y = h - 3 - (h - 8) * min(1.0, v / peak)
+            pts.extend((x, y))
+        self.create_polygon(pts + [w * (n - 1) / float(self.max_n - 1), h, 0, h],
+                            fill=blend(PANEL, self.color, 0.22), outline="")
+        self.create_line(pts, fill=self.color, width=2, smooth=True)
+        self.create_oval(pts[-2] - 2, pts[-1] - 2, pts[-2] + 2, pts[-1] + 2,
+                         fill=self.color, outline="")
+
+
+class ModeOption(tk.Frame):
+    def __init__(self, parent, value, title, desc, var, command):
+        super().__init__(parent, bg=FIELD, highlightbackground=BORDER,
+                         highlightthickness=1, cursor="hand2")
+        self.value = value
+        self.var = var
+        self.command = command
+        self.selected = False
+        self.dot = tk.Canvas(self, width=16, height=16, bg=FIELD,
+                             highlightthickness=0, bd=0)
+        self.dot.grid(row=0, column=0, rowspan=2, padx=(10, 8), pady=8)
+        self.t = tk.Label(self, text=title, bg=FIELD, fg=FG,
+                          font=font(10, "bold"), anchor="w")
+        self.t.grid(row=0, column=1, sticky="w", pady=(6, 0))
+        self.d = tk.Label(self, text=desc, bg=FIELD, fg=DIM,
+                          font=font(8), anchor="w")
+        self.d.grid(row=1, column=1, sticky="w", pady=(0, 6), padx=(0, 8))
+        self.columnconfigure(1, weight=1)
+        for w in (self, self.dot, self.t, self.d):
+            w.bind("<Button-1>", self._pick)
+            w.bind("<Enter>", self._hover_on)
+            w.bind("<Leave>", self._hover_off)
+        self._draw()
+
+    def _pick(self, _e=None):
+        self.var.set(self.value)
+        self.command()
+
+    def _hover_on(self, _e=None):
+        if not self.selected:
+            self.configure(highlightbackground=FAINT)
+
+    def _hover_off(self, _e=None):
+        self.configure(highlightbackground=ACCENT if self.selected else BORDER)
+
+    def set_state(self, selected):
+        self.selected = bool(selected)
+        bg = "#122238" if selected else FIELD
+        for w in (self, self.dot, self.t, self.d):
+            w.configure(bg=bg)
+        self.configure(highlightbackground=ACCENT if selected else BORDER)
+        self._draw()
+
+    def _draw(self):
+        self.dot.delete("all")
+        if self.selected:
+            self.dot.create_oval(2, 2, 14, 14, outline=ACCENT, width=2)
+            self.dot.create_oval(5.5, 5.5, 10.5, 10.5, fill=ACCENT, outline="")
+        else:
+            self.dot.create_oval(2, 2, 14, 14, outline=FAINT, width=1.5)
+
+
+class StepList(tk.Frame):
+    """Daftar tahap proses akun dengan penanda aktif berdenyut."""
+
+    def __init__(self, parent):
+        super().__init__(parent, bg=PANEL)
+        self.cvs = []
+        self.lbls = []
+        self.states = ["pending"] * len(STEPS)
+        self.active = -1
+        for i, name in enumerate(STEPS):
+            cv = tk.Canvas(self, width=22, height=24, bg=PANEL,
+                           highlightthickness=0, bd=0)
+            cv.grid(row=i, column=0, sticky="w")
+            lb = tk.Label(self, text=name, bg=PANEL, fg=FAINT,
+                          font=font(9), anchor="w")
+            lb.grid(row=i, column=1, sticky="w", padx=(6, 0))
+            self.cvs.append(cv)
+            self.lbls.append(lb)
+        self.columnconfigure(1, weight=1)
+
+    def set_phase(self, phase):
+        phase = phase or "login"
+        if phase == "selesai":
+            self.states = ["done"] * len(STEPS)
+            self.active = -1
+        else:
+            idx = PHASE_STEP.get(phase, 0)
+            idx = max(0, min(len(STEPS) - 1, idx))
+            self.states = []
+            for i in range(len(STEPS)):
+                if i < idx:
+                    self.states.append("done")
+                elif i == idx:
+                    self.states.append("active")
+                else:
+                    self.states.append("pending")
+            self.active = idx
+        for i, lb in enumerate(self.lbls):
+            st = self.states[i]
+            if st == "active":
+                lb.configure(fg=FG, font=font(9, "bold"))
+            elif st == "done":
+                lb.configure(fg=DIM, font=font(9))
+            else:
+                lb.configure(fg=FAINT, font=font(9))
+        self.draw(0.5)
+
+    def pulse(self, t):
+        if self.active >= 0:
+            self._draw_row(self.active, t)
+
+    def draw(self, t=0.5):
+        for i in range(len(self.cvs)):
+            self._draw_row(i, t)
+
+    def _draw_row(self, i, pulse):
+        cv = self.cvs[i]
+        cv.delete("all")
+        st = self.states[i]
+        if st == "done":
+            cv.create_line(11, 0, 11, 24, fill=GREEN_DIM, width=2)
+            cv.create_oval(6, 8, 16, 18, fill=GREEN, outline="")
+            cv.create_line(8.5, 13, 10.5, 15.4, fill=BG, width=1.6)
+            cv.create_line(10.5, 15.4, 13.8, 10.8, fill=BG, width=1.6)
+        elif st == "active":
+            cv.create_line(11, 0, 11, 12, fill=GREEN_DIM, width=2)
+            cv.create_line(11, 12, 11, 24, fill=BORDER, width=2)
+            ring = blend("#23466f", ACCENT, pulse)
+            cv.create_oval(5, 7, 17, 19, outline=ring, width=2)
+            cv.create_oval(9, 11, 13, 15, fill=ACCENT, outline="")
+        else:
+            cv.create_line(11, 0, 11, 24, fill=BORDER, width=2)
+            cv.create_oval(7, 9, 15, 17, fill=PANEL, outline=BORDER, width=1.5)
+
+
+class ScrollPage(tk.Frame):
+    """Halaman dengan scroll vertikal; isi ditaruh di `body`."""
+
+    def __init__(self, parent):
+        super().__init__(parent, bg=BG)
+        self.canvas = tk.Canvas(self, bg=BG, highlightthickness=0, bd=0)
+        self.vs = ttk.Scrollbar(self, orient="vertical",
+                                command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.vs.set)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self._scroll_shown = False
+        self.body = tk.Frame(self.canvas, bg=BG)
+        self.win = self.canvas.create_window((0, 0), window=self.body, anchor="nw")
+        self.body.bind("<Configure>", lambda _e: self._refresh())
+        self.canvas.bind("<Configure>", self._on_canvas)
+        self.canvas.bind("<Enter>", lambda _e: self._wheel(True))
+        self.canvas.bind("<Leave>", lambda _e: self._wheel(False))
+        self._wheel_on = False
+
+    def _refresh(self):
+        try:
+            self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+        except Exception:
+            pass
+        self._auto_scrollbar()
+
+    def _on_canvas(self, ev):
+        try:
+            self.canvas.itemconfigure(self.win, width=ev.width)
+        except Exception:
+            pass
+        self._auto_scrollbar()
+
+    def _auto_scrollbar(self):
+        try:
+            need = self.body.winfo_reqheight() > self.canvas.winfo_height() + 1
+        except Exception:
+            need = False
+        if need and not self._scroll_shown:
+            self.vs.pack(side="right", fill="y")
+            self._scroll_shown = True
+        elif not need and self._scroll_shown:
+            self.vs.pack_forget()
+            self._scroll_shown = False
+            try:
+                self.canvas.yview_moveto(0)
+            except Exception:
+                pass
+
+    def _wheel(self, on):
+        if on == self._wheel_on:
+            return
+        self._wheel_on = on
+        if on:
+            self.bind_all("<MouseWheel>", self._on_wheel)
+            self.bind_all("<Button-4>", self._on_wheel)
+            self.bind_all("<Button-5>", self._on_wheel)
+        else:
+            self.unbind_all("<MouseWheel>")
+            self.unbind_all("<Button-4>")
+            self.unbind_all("<Button-5>")
+
+    def _on_wheel(self, ev):
+        try:
+            if getattr(ev, "num", None) == 4:
+                self.canvas.yview_scroll(-2, "units")
+            elif getattr(ev, "num", None) == 5:
+                self.canvas.yview_scroll(2, "units")
+            else:
+                delta = -1 if ev.delta > 0 else 1
+                self.canvas.yview_scroll(delta * 2, "units")
+        except Exception:
+            pass
+
+
+class ParticipantRow(tk.Frame):
+    def __init__(self, parent, user, role, color):
+        super().__init__(parent, bg=PANEL)
+        self.user = user
+        self.color = color
+        self.dot = tk.Canvas(self, width=10, height=10, bg=PANEL,
+                             highlightthickness=0, bd=0)
+        self.dot.grid(row=0, column=0, padx=(0, 7))
+        self.name = tk.Label(self, text=user, bg=PANEL, fg=FG,
+                             font=mfont(9), anchor="w")
+        self.name.grid(row=0, column=1, sticky="w")
+        self.badge = tk.Label(self, text=role, bg=PANEL, fg=color,
+                              font=font(8, "bold"), anchor="e")
+        self.badge.grid(row=0, column=2, sticky="e", padx=(8, 0))
+        self.columnconfigure(1, weight=1)
+        self._draw(False)
+
+    def _draw(self, active):
+        bg = PANEL_HI if active else PANEL
+        for w in (self, self.dot, self.name, self.badge):
+            w.configure(bg=bg)
+        self.dot.delete("all")
+        self.dot.create_oval(1, 1, 9, 9, fill=self.color if active else BORDER,
+                             outline="")
+
+    def set_active(self, active):
+        self._draw(active)
+
+
+def make_button(parent, text, command, kind="secondary", small=False):
+    """Tombol datar (tanpa emoji) dengan efek hover."""
+    palettes = {
+        "primary": (ACCENT, "#ffffff", "#6aacff"),
+        "secondary": (PANEL_HI, FG, "#223044"),
+        "ghost": (PANEL, DIM, PANEL_HI),
+        "danger": ("#331b1e", "#ff9d97", "#452427"),
+    }
+    bg, fg, hover = palettes.get(kind, palettes["secondary"])
+    b = tk.Button(parent, text=text, command=command, bg=bg, fg=fg,
+                  activebackground=hover, activeforeground=fg,
+                  disabledforeground=FAINT, relief="flat", bd=0,
+                  highlightthickness=0, cursor="hand2",
+                  font=font(9, "bold") if kind in ("primary", "danger") else font(9),
+                  padx=9 if small else 14, pady=4 if small else 7)
+    b._hover_bg = hover
+    b._base_bg = bg
+
+    def on_enter(_e):
+        if str(b["state"]) != "disabled":
+            b.configure(bg=hover)
+
+    def on_leave(_e):
+        b.configure(bg=b._base_bg)
+
+    b.bind("<Enter>", on_enter)
+    b.bind("<Leave>", on_leave)
+    return b
 
 
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("PBMobile Headless — Bot & Login")
-        self.geometry("980x760")
-        self.minsize(880, 640)
+        self._init_fonts()
+        self.title("PBMobile — Headless Client")
+        self.geometry("1180x860")
+        self.minsize(1040, 720)
         self.configure(bg=BG)
         self.store = AccountStore()
         self.q = queue.Queue()
-        self.busy = False              # proses login/daftar
+        self.busy = False
         self.bot_running = False
         self.bot_thread = None
         self.stop_event = threading.Event()
         self.stats = {}
-        self._last_hits = 0
-        self._last_kills = 0
-        self._spin_i = 0
-        self._pulse_i = 0
-        self._live_i = 0
+        self.profiles = {}
+        self.session = {
+            "running": False, "started": 0.0, "phase": "idle",
+            "account": "", "shots": 0, "kills": 0, "exp": 0,
+            "exp_gain": 0, "total": 0.0, "remaining": 0.0,
+        }
+        self._target = {
+            "hits": 0.0, "kills": 0.0, "exp_total": 0.0, "exp_gain": 0.0,
+            "bots": 0.0, "remaining": 0.0, "total": 0.0,
+        }
+        self._shown = dict(self._target)
+        self._label_text = {}
+        self._hours = 0
+        self._bars = []
+        self._participants = {}
+        self._active_participant = None
+        self._state_kind = "idle"
+        self._state_text = "Siap"
+        self._pulse = 0.0
+        self._spin_angle = 0.0
+        self._last_spark_time = 0.0
+        self._last_hits_for_spark = 0
+        self._log_expanded = False
+        self._log_entries = []
         self._build_style()
-        self._build_ui()
+        self._build_shell()
         self.refresh_accounts()
+        self._show_page("overview")
         self.after(80, self._pump)
-        self.after(100, self._tick)
-        self._set_status("Siap. Akun disimpan di: %s" % self.store.path)
+        self.after(50, self._tick)
+        self._set_status("Data akun: %s" % self.store.path)
 
-    # ---------------- style ----------------
+    # ---------------- font & style ----------------
+    def _init_fonts(self):
+        global UI_FONT, MONO_FONT
+        try:
+            fams = set(tkfont.families(self))
+        except Exception:
+            fams = set()
+        for cand in ("Inter", "Segoe UI", "SF Pro Text", "Helvetica Neue",
+                     "Ubuntu", "Cantarell", "DejaVu Sans", "Noto Sans"):
+            if cand in fams:
+                UI_FONT = cand
+                break
+        else:
+            UI_FONT = "TkDefaultFont"
+        for cand in ("JetBrains Mono", "Cascadia Mono", "Consolas", "Menlo",
+                     "DejaVu Sans Mono", "Liberation Mono"):
+            if cand in fams:
+                MONO_FONT = cand
+                break
+        else:
+            MONO_FONT = "TkFixedFont"
+
     def _build_style(self):
         st = ttk.Style(self)
         try:
@@ -146,211 +679,399 @@ class App(tk.Tk):
         except Exception:
             pass
         st.configure(".", background=BG, foreground=FG, fieldbackground=FIELD,
-                     bordercolor="#30363d", darkcolor=BG, lightcolor=BG)
-        st.configure("TFrame", background=BG)
-        st.configure("Card.TFrame", background=PANEL)
-        st.configure("TLabel", background=BG, foreground=FG)
-        st.configure("Dim.TLabel", background=BG, foreground=DIM)
-        st.configure("Head.TLabel", background=BG, foreground="#f0f6fc",
-                     font=("TkDefaultFont", 15, "bold"))
-        st.configure("TLabelframe", background=BG, foreground=ACCENT, relief="solid")
-        st.configure("TLabelframe.Label", background=BG, foreground=ACCENT,
-                     font=("TkDefaultFont", 10, "bold"))
-        st.configure("TButton", background="#21262d", foreground=FG, padding=(10, 5),
-                     borderwidth=1, focuscolor=BG)
-        st.map("TButton",
-               background=[("active", "#30363d"), ("disabled", "#161b22")],
-               foreground=[("disabled", "#6e7681")])
-        st.configure("Accent.TButton", background="#238636", foreground="#ffffff",
-                     font=("TkDefaultFont", 11, "bold"), padding=(14, 7))
-        st.map("Accent.TButton",
-               background=[("active", "#2ea043"), ("disabled", "#1b4721")],
-               foreground=[("disabled", "#8b949e")])
-        st.configure("Danger.TButton", background="#a83232", foreground="#ffffff",
-                     font=("TkDefaultFont", 11, "bold"), padding=(14, 7))
-        st.map("Danger.TButton",
-               background=[("active", "#c93c3c"), ("disabled", "#3d1d1d")],
-               foreground=[("disabled", "#7d5a5a")])
+                     bordercolor=BORDER, darkcolor=BG, lightcolor=BG,
+                     font=font(10))
         st.configure("TEntry", fieldbackground=FIELD, foreground=FG,
-                     insertcolor=FG, bordercolor="#30363d")
-        st.configure("TCombobox", fieldbackground=FIELD, foreground=FG,
-                     background="#21262d", arrowcolor=FG, bordercolor="#30363d")
-        st.map("TCombobox", fieldbackground=[("readonly", FIELD)],
-               foreground=[("readonly", FG)])
+                     insertcolor=FG, bordercolor=BORDER, lightcolor=FIELD,
+                     darkcolor=FIELD, padding=(6, 5), relief="flat")
+        st.map("TEntry", bordercolor=[("focus", ACCENT)],
+               lightcolor=[("focus", FIELD)], darkcolor=[("focus", FIELD)])
         st.configure("TSpinbox", fieldbackground=FIELD, foreground=FG,
-                     arrowcolor=FG, bordercolor="#30363d")
-        st.configure("TRadiobutton", background=BG, foreground=FG)
-        st.map("TRadiobutton", background=[("active", BG)])
-        st.configure("TCheckbutton", background=BG, foreground=FG)
-        st.map("TCheckbutton", background=[("active", BG)])
-        st.configure("TNotebook", background=BG, borderwidth=0)
-        st.configure("TNotebook.Tab", background="#161b22", foreground=DIM,
-                     padding=(14, 7), font=("TkDefaultFont", 10))
-        st.map("TNotebook.Tab",
-               background=[("selected", "#21262d")],
-               foreground=[("selected", "#f0f6fc")])
-        st.configure("Treeview", background=FIELD, fieldbackground=FIELD,
-                     foreground=FG, rowheight=24, bordercolor="#30363d")
-        st.configure("Treeview.Heading", background="#21262d", foreground=FG)
-        st.map("Treeview", background=[("selected", "#1f6feb")],
-               foreground=[("selected", "#ffffff")])
-        st.configure("Horizontal.TProgressbar", background=GREEN,
-                     troughcolor=PANEL, bordercolor="#30363d", lightcolor=GREEN,
-                     darkcolor=GREEN)
+                     insertcolor=FG, arrowcolor=DIM, bordercolor=BORDER,
+                     lightcolor=FIELD, darkcolor=FIELD, padding=(5, 4))
+        st.map("TSpinbox", bordercolor=[("focus", ACCENT)])
+        st.configure("TCombobox", fieldbackground=FIELD, foreground=FG,
+                     background=PANEL_HI, arrowcolor=DIM, bordercolor=BORDER,
+                     lightcolor=FIELD, darkcolor=FIELD, padding=(6, 4))
+        st.map("TCombobox",
+               fieldbackground=[("readonly", FIELD), ("disabled", PANEL)],
+               foreground=[("readonly", FG), ("disabled", FAINT)],
+               bordercolor=[("focus", ACCENT)])
+        st.configure("Card.TCheckbutton", background=PANEL, foreground=FG,
+                     focuscolor=PANEL, font=font(9))
+        st.map("Card.TCheckbutton", background=[("active", PANEL)],
+               foreground=[("disabled", FAINT)])
+        st.configure("Card.TRadiobutton", background=PANEL, foreground=FG,
+                     focuscolor=PANEL, font=font(9))
+        st.map("Card.TRadiobutton", background=[("active", PANEL)])
+        st.configure("Accounts.Treeview", background=PANEL,
+                     fieldbackground=PANEL, foreground=FG, rowheight=30,
+                     borderwidth=0, font=font(10))
+        st.configure("Accounts.Treeview.Heading", background=PANEL,
+                     foreground=DIM, font=font(8, "bold"), relief="flat",
+                     padding=(8, 6))
+        st.map("Accounts.Treeview",
+               background=[("selected", ACCENT_DIM)],
+               foreground=[("selected", FG)])
+        st.configure("Vertical.TScrollbar", background=BORDER,
+                     troughcolor=PANEL, bordercolor=PANEL, arrowcolor=DIM,
+                     gripcount=0)
+        st.map("Vertical.TScrollbar", background=[("active", FAINT)])
         self.option_add("*TCombobox*Listbox.background", FIELD)
         self.option_add("*TCombobox*Listbox.foreground", FG)
-        self.option_add("*TCombobox*Listbox.selectBackground", "#1f6feb")
+        self.option_add("*TCombobox*Listbox.selectBackground", ACCENT_DIM)
+        self.option_add("*TCombobox*Listbox.selectForeground", FG)
+        self.option_add("*TCombobox*Listbox.font", font(9))
 
-    # ---------------- UI ----------------
-    def _build_ui(self):
-        head = ttk.Frame(self, padding=(12, 8))
-        head.pack(fill="x")
-        ttk.Label(head, text="PBMobile Headless", style="Head.TLabel").pack(side="left")
-        ttk.Label(head, text="  bot & akun untuk pbmobile.ch", style="Dim.TLabel").pack(side="left", pady=(4, 0))
-        right = ttk.Frame(head)
-        right.pack(side="right")
-        self.lbl_status = ttk.Label(right, text="", style="Dim.TLabel")
-        self.lbl_status.pack(side="right", padx=(8, 0))
-        self.lbl_spin = tk.Label(right, text="", bg=BG, fg=ACCENT, font=("TkDefaultFont", 13))
-        self.lbl_spin.pack(side="right")
-        self.lbl_dot = tk.Label(right, text="●", bg=BG, fg="#484f58", font=("TkDefaultFont", 10))
-        self.lbl_dot.pack(side="right")
+    # ---------------- kerangka ----------------
+    def _build_shell(self):
+        self.grid_columnconfigure(0, minsize=196)
+        self.grid_columnconfigure(1, weight=1)
+        self.grid_rowconfigure(0, weight=1)
 
-        self.nb = ttk.Notebook(self)
-        self.nb.pack(fill="both", expand=True, padx=10, pady=(0, 4))
-        self.tab_login = ttk.Frame(self.nb, padding=12)
-        self.tab_dummy = ttk.Frame(self.nb, padding=12)
-        self.tab_bot = ttk.Frame(self.nb, padding=12)
-        self.tab_list = ttk.Frame(self.nb, padding=12)
-        self.nb.add(self.tab_login, text="Login")
-        self.nb.add(self.tab_dummy, text="Akun Dummy")
-        self.nb.add(self.tab_bot, text="▶ Jalankan Bot")
-        self.nb.add(self.tab_list, text="Daftar Akun")
-        self._build_login_tab()
-        self._build_dummy_tab()
-        self._build_bot_tab()
-        self._build_list_tab()
-        self._build_log_panel()
+        side = tk.Frame(self, bg=SIDEBAR, width=196)
+        side.grid(row=0, column=0, sticky="ns")
+        side.grid_propagate(False)
 
-    def _build_login_tab(self):
-        f = self.tab_login
-        ttk.Label(f, text="Login manual ke server pbmobile.ch",
-                  font=("TkDefaultFont", 11, "bold")).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 10))
-        ttk.Label(f, text="ID akun").grid(row=1, column=0, sticky="w", pady=4)
-        self.ent_login_id = ttk.Entry(f, width=34)
-        self.ent_login_id.grid(row=1, column=1, sticky="w", pady=4)
-        ttk.Label(f, text="Password").grid(row=2, column=0, sticky="w", pady=4)
-        self.ent_login_pw = ttk.Entry(f, width=34, show="*")
-        self.ent_login_pw.grid(row=2, column=1, sticky="w", pady=4)
+        brand = tk.Frame(side, bg=SIDEBAR)
+        brand.pack(fill="x", padx=16, pady=(18, 16))
+        logo = tk.Canvas(brand, width=30, height=30, bg=SIDEBAR,
+                         highlightthickness=0, bd=0)
+        logo.pack(side="left")
+        logo.create_polygon(round_rect_points(1, 1, 29, 29, 8), smooth=True,
+                            fill=ACCENT, outline="")
+        logo.create_text(15, 15, text="PB", fill="#ffffff", font=font(9, "bold"))
+        bt = tk.Frame(brand, bg=SIDEBAR)
+        bt.pack(side="left", padx=(10, 0))
+        tk.Label(bt, text="PBMobile", bg=SIDEBAR, fg=FG,
+                 font=font(11, "bold")).pack(anchor="w")
+        tk.Label(bt, text="Headless client", bg=SIDEBAR, fg=FAINT,
+                 font=font(8)).pack(anchor="w")
 
-        ttk.Label(f, text="Peran akun").grid(row=3, column=0, sticky="w", pady=4)
-        rolef = ttk.Frame(f)
-        rolef.grid(row=3, column=1, sticky="w", pady=4)
-        self.var_role = tk.StringVar(value=ROLE_UTAMA)
-        ttk.Radiobutton(rolef, text="Akun utama", value=ROLE_UTAMA, variable=self.var_role).pack(side="left")
-        ttk.Radiobutton(rolef, text="Dummy", value=ROLE_DUMMY, variable=self.var_role).pack(side="left", padx=(12, 0))
+        tk.Label(side, text="MENU", bg=SIDEBAR, fg=FAINT,
+                 font=font(8, "bold")).pack(anchor="w", padx=18, pady=(8, 6))
+        self.nav = {}
+        for key, text in (("overview", "Ringkasan"), ("bot", "Jalankan Bot"),
+                          ("accounts", "Akun"), ("dummy", "Akun Dummy")):
+            self.nav[key] = self._nav_item(side, key, text)
 
-        self.var_save = tk.BooleanVar(value=True)
-        ttk.Checkbutton(f, text="Simpan ke daftar akun", variable=self.var_save).grid(
-            row=4, column=1, sticky="w", pady=4)
+        bottom = tk.Frame(side, bg=SIDEBAR)
+        bottom.pack(side="bottom", fill="x", padx=16, pady=14)
+        tk.Label(bottom, text="server", bg=SIDEBAR, fg=FAINT,
+                 font=font(8, "bold")).pack(anchor="w")
+        tk.Label(bottom, text="pbmobile.ch", bg=SIDEBAR, fg=DIM,
+                 font=mfont(9)).pack(anchor="w", pady=(1, 8))
+        self.lbl_status = tk.Label(bottom, text="", bg=SIDEBAR, fg=FAINT,
+                                   font=font(8), wraplength=164,
+                                   justify="left", anchor="w")
+        self.lbl_status.pack(fill="x", pady=(0, 8))
+        make_button(bottom, "Buka situs", lambda: webbrowser.open(SITE),
+                    kind="ghost", small=True).pack(anchor="w")
 
-        btns = ttk.Frame(f)
-        btns.grid(row=5, column=0, columnspan=3, sticky="w", pady=(10, 6))
-        self.btn_login = ttk.Button(btns, text="Login ke pbmobile.ch", command=self.on_login)
-        self.btn_login.pack(side="left")
-        ttk.Button(btns, text="Atur nick", command=self.on_set_nick).pack(side="left", padx=8)
-        ttk.Button(btns, text="Buka pbmobile.ch", command=lambda: webbrowser.open(SITE)).pack(side="left", padx=8)
-        ttk.Button(btns, text="Isi dari akun utama", command=self.fill_utama).pack(side="left")
+        main = tk.Frame(self, bg=BG)
+        main.grid(row=0, column=1, sticky="nsew")
+        main.grid_columnconfigure(0, weight=1)
+        main.grid_rowconfigure(1, weight=1)
 
-        self.lbl_login_result = ttk.Label(f, text="Belum login.", wraplength=820, justify="left")
-        self.lbl_login_result.grid(row=6, column=0, columnspan=3, sticky="w", pady=8)
-        ttk.Label(f, text=(
-            "Login cukup ID + password lewat WebSocket (tanpa browser). Peran 'utama' hanya satu —\n"
-            "akun utama lama otomatis jadi dummy. Akun baru perlu pilih nick dan selesai latihan 3 menit\n"
-            "(bisa lewat tab Jalankan Bot → mode Latihan)."
-        ), style="Dim.TLabel", justify="left").grid(row=7, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        head = tk.Frame(main, bg=BG)
+        head.grid(row=0, column=0, sticky="ew", padx=20, pady=(16, 10))
+        hl = tk.Frame(head, bg=BG)
+        hl.pack(side="left")
+        self.lbl_page_title = tk.Label(hl, text="Ringkasan", bg=BG, fg=FG,
+                                       font=font(16, "bold"))
+        self.lbl_page_title.pack(anchor="w")
+        self.lbl_page_sub = tk.Label(hl, text="", bg=BG, fg=DIM, font=font(9))
+        self.lbl_page_sub.pack(anchor="w", pady=(2, 0))
+        hr = tk.Frame(head, bg=BG)
+        hr.pack(side="right")
+        self.spin_arc = tk.Canvas(hr, width=18, height=18, bg=BG,
+                                  highlightthickness=0, bd=0)
+        self.spin_arc.pack(side="right", padx=(10, 0))
+        self.dot_status = tk.Canvas(hr, width=12, height=12, bg=BG,
+                                    highlightthickness=0, bd=0)
+        self.dot_status.pack(side="right", padx=(8, 0))
+        self.lbl_state = tk.Label(hr, text="Siap", bg=BG, fg=DIM,
+                                  font=font(9, "bold"))
+        self.lbl_state.pack(side="right")
 
-    def _build_dummy_tab(self):
-        f = self.tab_dummy
-        ttk.Label(f, text="Buat akun dummy (email tidak perlu verifikasi)",
-                  font=("TkDefaultFont", 11, "bold")).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 8))
-        ttk.Label(f, text=(
-            "Server pbmobile.ch mewajibkan captcha Cloudflare Turnstile saat pendaftaran.\n"
-            "Mode otomatis memakai Playwright (opsional):  pip install playwright  lalu  playwright install chromium\n"
-            "Kalau belum ada Playwright, pakai mode manual: kredensial disalin, daftar lewat browser, lalu cek login."
-        ), style="Dim.TLabel", justify="left").grid(row=1, column=0, columnspan=4, sticky="w", pady=(0, 10))
+        self.content = tk.Frame(main, bg=BG)
+        self.content.grid(row=1, column=0, sticky="nsew", padx=20)
+        self.content.grid_rowconfigure(0, weight=1)
+        self.content.grid_columnconfigure(0, weight=1)
+        self.pages = {}
+        for key, builder in (("overview", self._build_overview_page),
+                             ("bot", self._build_bot_page),
+                             ("accounts", self._build_accounts_page),
+                             ("dummy", self._build_dummy_page)):
+            page = ScrollPage(self.content)
+            page.grid(row=0, column=0, sticky="nsew")
+            self.pages[key] = page
+            builder(page.body)
 
-        ttk.Label(f, text="Jumlah akun dummy").grid(row=2, column=0, sticky="w", pady=4)
-        self.var_count = tk.StringVar(value="1")
-        ttk.Spinbox(f, from_=1, to=100, width=6, textvariable=self.var_count).grid(row=2, column=1, sticky="w", pady=4)
+        self._build_log_panel(main)
+        self._build_style_state()
 
-        btns = ttk.Frame(f)
-        btns.grid(row=3, column=0, columnspan=4, sticky="w", pady=10)
-        self.btn_gen = ttk.Button(btns, text="Generate kredensial dummy", command=self.on_generate)
-        self.btn_gen.pack(side="left")
-        self.btn_auto = ttk.Button(btns, text="Daftar otomatis (Playwright)", command=self.on_auto_register)
-        self.btn_auto.pack(side="left", padx=8)
-        self.btn_manual = ttk.Button(btns, text="Daftar manual lewat browser", command=self.on_manual_register)
-        self.btn_manual.pack(side="left", padx=8)
-        self.btn_check = ttk.Button(btns, text="Cek login & simpan", command=self.on_check_selected)
-        self.btn_check.pack(side="left", padx=8)
+    def _build_style_state(self):
+        self._draw_dot(FAINT)
+        self._draw_spinner(0.0, BORDER)
 
-        self.lbl_dummy = ttk.Label(f, text="", wraplength=820, justify="left", foreground=GREEN)
-        self.lbl_dummy.grid(row=4, column=0, columnspan=4, sticky="w", pady=8)
+    def _nav_item(self, parent, key, text):
+        item = tk.Frame(parent, bg=SIDEBAR, cursor="hand2")
+        item.pack(fill="x", pady=1)
+        bar = tk.Frame(item, width=3, bg=SIDEBAR)
+        bar.pack(side="left", fill="y")
+        lb = tk.Label(item, text=text, bg=SIDEBAR, fg=DIM, font=font(10),
+                      anchor="w", padx=14, pady=8)
+        lb.pack(side="left", fill="x", expand=True)
+        for w in (item, bar, lb):
+            w.bind("<Button-1>", lambda _e, k=key: self._show_page(k))
+            w.bind("<Enter>", lambda _e, k=key: self._nav_hover(k, True))
+            w.bind("<Leave>", lambda _e, k=key: self._nav_hover(k, False))
+        return {"frame": item, "bar": bar, "label": lb}
 
-        self.txt_dummy = tk.Text(f, height=12, width=100, bg=FIELD, fg=FG,
-                                 insertbackground=FG, relief="flat", font=("Consolas", 9))
-        self.txt_dummy.grid(row=5, column=0, columnspan=4, sticky="nsew", pady=6)
-        f.rowconfigure(5, weight=1)
-        f.columnconfigure(3, weight=1)
+    def _nav_hover(self, key, on):
+        if key == getattr(self, "_page", None):
+            return
+        it = self.nav[key]
+        bg = PANEL if on else SIDEBAR
+        it["frame"].configure(bg=bg)
+        it["label"].configure(bg=bg, fg=FG if on else DIM)
 
-    def _build_bot_tab(self):
-        f = self.tab_bot
-        f.columnconfigure(0, weight=1)
-        f.columnconfigure(1, weight=1)
+    def _show_page(self, key):
+        self._page = key
+        titles = {
+            "overview": ("Ringkasan", "Status akun dan sesi bot"),
+            "bot": ("Jalankan Bot", "Konfigurasi mode dan monitor sesi"),
+            "accounts": ("Akun", "Login, detail akun, dan peran"),
+            "dummy": ("Akun Dummy", "Buat dan daftarkan akun dummy"),
+        }
+        title, sub = titles.get(key, ("", ""))
+        self.lbl_page_title.configure(text=title)
+        self.lbl_page_sub.configure(text=sub)
+        for k, it in self.nav.items():
+            active = (k == key)
+            bg = PANEL_HI if active else SIDEBAR
+            it["frame"].configure(bg=bg)
+            it["bar"].configure(bg=ACCENT if active else SIDEBAR)
+            it["label"].configure(bg=bg, fg=FG if active else DIM,
+                                  font=font(10, "bold") if active else font(10))
+        self.pages[key].tkraise()
 
-        # --- pilih akun ---
-        accf = ttk.LabelFrame(f, text="1. Akun", padding=8)
-        accf.grid(row=0, column=0, columnspan=2, sticky="ew")
-        ttk.Label(accf, text="Pilih akun").grid(row=0, column=0, sticky="w", padx=(0, 6))
+    def _card(self, parent, title=None, sub=None):
+        outer = tk.Frame(parent, bg=PANEL, highlightbackground=BORDER,
+                         highlightthickness=1, bd=0)
+        inner = tk.Frame(outer, bg=PANEL)
+        inner.pack(fill="both", expand=True, padx=14, pady=12)
+        if title:
+            hd = tk.Frame(inner, bg=PANEL)
+            hd.pack(fill="x", pady=(0, 10))
+            tk.Label(hd, text=title, bg=PANEL, fg=FG,
+                     font=font(11, "bold")).pack(side="left")
+            if sub:
+                tk.Label(hd, text=sub, bg=PANEL, fg=FAINT,
+                         font=font(9)).pack(side="left", padx=(8, 0), pady=(2, 0))
+        return outer, inner
+
+    def _bar(self, parent, height=6, color=ACCENT):
+        b = ProgressBar(parent, height=height, color=color)
+        self._bars.append(b)
+        return b
+
+    def _metric_tile(self, parent, title, color=FG, bg=PANEL_HI):
+        f = tk.Frame(parent, bg=bg, highlightbackground=BORDER,
+                     highlightthickness=1)
+        tk.Label(f, text=title, bg=bg, fg=DIM,
+                 font=font(8, "bold")).pack(anchor="w", padx=10, pady=(8, 0))
+        val = tk.Label(f, text="0", bg=bg, fg=color, font=font(19, "bold"))
+        val.pack(anchor="w", padx=10)
+        sub = tk.Label(f, text="", bg=bg, fg=FAINT, font=font(8))
+        sub.pack(anchor="w", padx=10, pady=(0, 8))
+        return f, val, sub
+
+    def _bind_tree(self, widget, fn):
+        try:
+            widget.configure(cursor="hand2")
+        except Exception:
+            pass
+        widget.bind("<Button-1>", lambda _e: fn())
+        for ch in widget.winfo_children():
+            self._bind_tree(ch, fn)
+
+    # ---------------- halaman: Ringkasan ----------------
+    def _build_overview_page(self, f):
+        f.grid_columnconfigure(0, weight=1, uniform="ov")
+        f.grid_columnconfigure(1, weight=1, uniform="ov")
+        f.grid_columnconfigure(2, weight=1, uniform="ov")
+        f.grid_rowconfigure(1, weight=1)
+        f.grid_rowconfigure(2, weight=1)
+
+        # akun utama
+        card, inner = self._card(f, "Akun utama")
+        card.grid(row=0, column=0, sticky="nsew", padx=(0, 8), pady=(0, 8))
+        self.ov_main_name = tk.Label(inner, text="Belum ada akun utama", bg=PANEL,
+                                     fg=FG, font=font(13, "bold"), anchor="w")
+        self.ov_main_name.pack(fill="x")
+        self.ov_main_sub = tk.Label(inner, text="-", bg=PANEL, fg=DIM,
+                                    font=font(9), anchor="w")
+        self.ov_main_sub.pack(fill="x", pady=(2, 10))
+        self.ov_main_rank = tk.Label(inner, text="-", bg=PANEL, fg=ACCENT,
+                                     font=font(9, "bold"), anchor="w")
+        self.ov_main_rank.pack(fill="x")
+        self.ov_main_bar = self._bar(inner, height=6)
+        self.ov_main_bar.pack(fill="x", pady=(6, 4))
+        self.ov_main_exp = tk.Label(inner, text="EXP 0 (0%)", bg=PANEL, fg=DIM,
+                                    font=font(9), anchor="w")
+        self.ov_main_exp.pack(fill="x")
+        row = tk.Frame(inner, bg=PANEL)
+        row.pack(fill="x", pady=(10, 0))
+        self.ov_main_gold = tk.Label(row, text="Gold 0", bg=PANEL, fg=DIM,
+                                     font=font(8))
+        self.ov_main_gold.pack(side="left")
+        self.ov_main_cash = tk.Label(row, text="Cash 0", bg=PANEL, fg=DIM,
+                                     font=font(8))
+        self.ov_main_cash.pack(side="left", padx=(12, 0))
+        self.ov_main_weapon = tk.Label(row, text="Senjata -", bg=PANEL, fg=DIM,
+                                       font=font(8))
+        self.ov_main_weapon.pack(side="right")
+        self._bind_tree(card, lambda: self._show_page("accounts"))
+
+        # akun dummy
+        card, inner = self._card(f, "Akun dummy")
+        card.grid(row=0, column=1, sticky="nsew", padx=4, pady=(0, 8))
+        self.ov_dummy_big = tk.Label(inner, text="0 / 0", bg=PANEL, fg=FG,
+                                     font=font(19, "bold"), anchor="w")
+        self.ov_dummy_big.pack(fill="x")
+        tk.Label(inner, text="terdaftar / total", bg=PANEL, fg=DIM,
+                 font=font(9), anchor="w").pack(fill="x", pady=(0, 10))
+        self.ov_dummy_bar = self._bar(inner, height=6, color=GREEN)
+        self.ov_dummy_bar.pack(fill="x", pady=(0, 6))
+        self.ov_dummy_hint = tk.Label(inner, text="0 belum terdaftar", bg=PANEL,
+                                      fg=FAINT, font=font(9), anchor="w")
+        self.ov_dummy_hint.pack(fill="x")
+        self._bind_tree(card, lambda: self._show_page("dummy"))
+
+        # sesi bot
+        card, inner = self._card(f, "Sesi bot")
+        card.grid(row=0, column=2, sticky="nsew", padx=(8, 0), pady=(0, 8))
+        self.ov_sess_state = tk.Label(inner, text="Siap", bg=PANEL, fg=FG,
+                                      font=font(13, "bold"), anchor="w")
+        self.ov_sess_state.pack(fill="x")
+        self.ov_sess_time = tk.Label(inner, text="00:00", bg=PANEL, fg=FG,
+                                     font=mfont(19, "bold"), anchor="w")
+        self.ov_sess_time.pack(fill="x", pady=(2, 6))
+        self.ov_sess_metrics = tk.Label(inner, text="Hit 0 · Kill 0 · EXP +0",
+                                        bg=PANEL, fg=DIM, font=font(9), anchor="w")
+        self.ov_sess_metrics.pack(fill="x")
+        self.ov_sess_account = tk.Label(inner, text="Belum ada sesi", bg=PANEL,
+                                        fg=FAINT, font=font(8), anchor="w")
+        self.ov_sess_account.pack(fill="x", pady=(6, 0))
+        self._bind_tree(card, lambda: self._show_page("bot"))
+
+        # aktivitas
+        card, inner = self._card(f, "Aktivitas terakhir")
+        card.grid(row=1, column=0, columnspan=2, sticky="nsew", padx=(0, 8),
+                  pady=(0, 8))
+        self.activity_box = tk.Text(inner, height=9, bg=PANEL, fg=FG,
+                                    relief="flat", bd=0, highlightthickness=0,
+                                    wrap="word", font=mfont(9), cursor="arrow")
+        self.activity_box.pack(fill="both", expand=True)
+        self.activity_box.configure(state="disabled")
+        self.activity_box.tag_configure("time", foreground=FAINT)
+        self.activity_box.tag_configure("info", foreground=DIM)
+        self.activity_box.tag_configure("ok", foreground=GREEN)
+        self.activity_box.tag_configure("err", foreground=RED)
+        self.activity_box.tag_configure("kill", foreground=YELLOW)
+
+        # aksi cepat
+        card, inner = self._card(f, "Aksi cepat")
+        card.grid(row=1, column=2, sticky="nsew", padx=(0, 0), pady=(0, 8))
+        tk.Label(inner, text="Pilih preset, lalu jalankan di halaman Bot.",
+                 bg=PANEL, fg=FAINT, font=font(8), anchor="w",
+                 justify="left", wraplength=250).pack(fill="x", pady=(0, 10))
+        for text, fn in (("GB 1v1", self.preset_gb),
+                         ("GB 4v4", self.preset_gb44),
+                         ("Room AI 60s", self.preset_ai),
+                         ("Room publik", self.preset_public),
+                         ("Latihan akun", self.preset_training)):
+            make_button(inner, text, lambda f=fn: self._quick_preset(f),
+                        kind="secondary", small=True).pack(fill="x", pady=2)
+        make_button(inner, "Buka halaman Bot",
+                    lambda: self._show_page("bot"),
+                    kind="primary", small=True).pack(fill="x", pady=(10, 0))
+
+    def _quick_preset(self, fn):
+        fn()
+        self._show_page("bot")
+
+    # ---------------- halaman: Jalankan Bot ----------------
+    def _build_bot_page(self, f):
+        f.grid_columnconfigure(0, weight=1, uniform="bot")
+        f.grid_columnconfigure(1, weight=1, uniform="bot")
+        f.grid_rowconfigure(0, weight=1)
+
+        left = tk.Frame(f, bg=BG)
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        right = tk.Frame(f, bg=BG)
+        right.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+
+        # --- akun ---
+        card, inner = self._card(left, "Akun")
+        card.pack(fill="x")
+        grid = tk.Frame(inner, bg=PANEL)
+        grid.pack(fill="x")
+        grid.columnconfigure(1, weight=1)
+        grid.columnconfigure(3, weight=1)
         self.var_bot_account = tk.StringVar(value="(ketik manual)")
-        self.cmb_bot_account = ttk.Combobox(accf, textvariable=self.var_bot_account,
-                                            state="readonly", width=42)
-        self.cmb_bot_account.grid(row=0, column=1, sticky="w")
+        tk.Label(grid, text="Pilih akun", bg=PANEL, fg=DIM,
+                 font=font(8)).grid(row=0, column=0, columnspan=4, sticky="w")
+        self.cmb_bot_account = ttk.Combobox(grid, textvariable=self.var_bot_account,
+                                            state="readonly", width=38)
+        self.cmb_bot_account.grid(row=1, column=0, columnspan=4, sticky="ew",
+                                  pady=(2, 8))
         self.cmb_bot_account.bind("<<ComboboxSelected>>", self._on_pick_bot_account)
-        ttk.Label(accf, text="ID").grid(row=0, column=2, sticky="e", padx=(14, 4))
-        self.ent_bot_user = ttk.Entry(accf, width=18)
-        self.ent_bot_user.grid(row=0, column=3, sticky="w")
-        ttk.Label(accf, text="Password").grid(row=0, column=4, sticky="e", padx=(10, 4))
-        self.ent_bot_pass = ttk.Entry(accf, width=18, show="*")
-        self.ent_bot_pass.grid(row=0, column=5, sticky="w")
-        ttk.Label(accf, text="Nick (opsional)").grid(row=1, column=0, sticky="w", pady=(6, 0))
-        self.ent_bot_nick = ttk.Entry(accf, width=18)
-        self.ent_bot_nick.grid(row=1, column=1, sticky="w", pady=(6, 0))
+        tk.Label(grid, text="ID", bg=PANEL, fg=DIM,
+                 font=font(8)).grid(row=2, column=0, sticky="w")
+        tk.Label(grid, text="Password", bg=PANEL, fg=DIM,
+                 font=font(8)).grid(row=2, column=1, sticky="w", padx=(8, 0))
+        tk.Label(grid, text="Nick (opsional)", bg=PANEL, fg=DIM,
+                 font=font(8)).grid(row=2, column=2, columnspan=2, sticky="w",
+                                    padx=(8, 0))
+        self.ent_bot_user = ttk.Entry(grid, width=14)
+        self.ent_bot_user.grid(row=3, column=0, sticky="ew", pady=(2, 0))
+        self.ent_bot_pass = ttk.Entry(grid, width=14, show="*")
+        self.ent_bot_pass.grid(row=3, column=1, sticky="ew", padx=(8, 0), pady=(2, 0))
+        self.ent_bot_nick = ttk.Entry(grid, width=14)
+        self.ent_bot_nick.grid(row=3, column=2, columnspan=2, sticky="ew",
+                               padx=(8, 0), pady=(2, 0))
 
-        # --- mode bot ---
-        modef = ttk.LabelFrame(f, text="2. Mode bot", padding=8)
-        modef.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        # --- mode ---
+        card, inner = self._card(left, "Mode bot")
+        card.pack(fill="x", pady=(8, 0))
         self.var_bot_mode = tk.StringVar(value="ai")
-        modes = [
-            ("gb", "GB — room khusus: akun utama nembak akun dummy (cari EXP, tanpa orang random)"),
-            ("ai", "Room AI — bikin room sendiri lalu main lawan bot"),
-            ("auto", "Room publik — otomatis masuk room yang sedang menunggu"),
-            ("room", "Room tertentu — masuk ke ID room yang diisi"),
-            ("training", "Latihan akun baru — partida 3 menit lawan bot untuk buka gerbang akun"),
-        ]
-        for i, (val, label) in enumerate(modes):
-            ttk.Radiobutton(modef, text=label, value=val, variable=self.var_bot_mode,
-                            command=self._update_bot_mode).grid(row=i, column=0, sticky="w", padx=(0, 12), pady=1)
-        self.ent_bot_room = ttk.Entry(modef, width=12)
-        ttk.Label(modef, text="ID room").grid(row=5, column=0, sticky="w", pady=(6, 0))
-        self.ent_bot_room.grid(row=5, column=0, sticky="w", padx=(64, 0), pady=(6, 0))
+        self._mode_options = {}
+        for val, title, desc in (
+            ("gb", "GB", "Farm EXP di room terkunci dengan akun dummy"),
+            ("ai", "Room AI", "Lawan bot di room sendiri"),
+            ("auto", "Room publik", "Masuk room publik yang sedang menunggu"),
+            ("room", "Room tertentu", "Masuk ke ID room tertentu"),
+            ("training", "Latihan akun", "Buka gerbang latihan akun baru"),
+        ):
+            opt = ModeOption(inner, val, title, desc, self.var_bot_mode,
+                             self._update_bot_mode)
+            opt.pack(fill="x", pady=2)
+            self._mode_options[val] = opt
+        roomrow = tk.Frame(inner, bg=PANEL)
+        roomrow.pack(fill="x", pady=(6, 0))
+        tk.Label(roomrow, text="ID room", bg=PANEL, fg=DIM,
+                 font=font(8)).pack(side="left")
+        self.ent_bot_room = ttk.Entry(roomrow, width=16)
+        self.ent_bot_room.pack(side="left", padx=(8, 0))
 
-        # --- opsi ---
-        optf = ttk.LabelFrame(f, text="3. Opsi", padding=8)
-        optf.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
-        for c in range(6):
-            optf.columnconfigure(c, weight=1)
+        # --- parameter ---
+        card, inner = self._card(left, "Parameter")
+        card.pack(fill="x", pady=(8, 0))
+        for c in range(4):
+            inner.columnconfigure(c, weight=1)
         self.var_ai = tk.StringVar(value="4")
         self.var_seconds = tk.StringVar(value="60")
         self.var_delay = tk.StringVar(value="0.08")
@@ -361,139 +1082,388 @@ class App(tk.Tk):
         self.var_map = tk.StringVar(value="Construction")
         self.var_room_mode = tk.StringVar(value=MODE_LABELS[0])
         self.var_head = tk.BooleanVar(value=False)
-
-        ttk.Label(optf, text="Jumlah bot lawan").grid(row=0, column=0, sticky="w")
-        self.sp_ai = ttk.Spinbox(optf, from_=1, to=8, width=6, textvariable=self.var_ai)
-        self.sp_ai.grid(row=1, column=0, sticky="w", pady=(0, 6))
-        ttk.Label(optf, text="Lama bot (detik)").grid(row=0, column=1, sticky="w")
-        self.sp_seconds = ttk.Spinbox(optf, from_=10, to=900, increment=10, width=6, textvariable=self.var_seconds)
-        self.sp_seconds.grid(row=1, column=1, sticky="w", pady=(0, 6))
-        ttk.Label(optf, text="Map").grid(row=0, column=2, sticky="w")
-        self.cmb_map = ttk.Combobox(optf, values=MAPS, textvariable=self.var_map, state="readonly", width=14)
-        self.cmb_map.grid(row=1, column=2, sticky="w", pady=(0, 6))
-        ttk.Label(optf, text="Mode main").grid(row=0, column=3, sticky="w")
-        self.cmb_room_mode = ttk.Combobox(optf, values=MODE_LABELS, textvariable=self.var_room_mode,
-                                          state="readonly", width=18)
-        self.cmb_room_mode.grid(row=1, column=3, sticky="w", pady=(0, 6))
-        self.cmb_room_mode.bind("<<ComboboxSelected>>", self._on_room_mode_change)
-        ttk.Label(optf, text="Kills").grid(row=0, column=4, sticky="w")
-        self.sp_kills = ttk.Spinbox(optf, from_=10, to=200, increment=10, width=6, textvariable=self.var_kills)
-        self.sp_kills.grid(row=1, column=4, sticky="w", pady=(0, 6))
-        ttk.Label(optf, text="Menit match").grid(row=0, column=5, sticky="w")
-        self.sp_minutes = ttk.Spinbox(optf, from_=1, to=20, width=6, textvariable=self.var_minutes)
-        self.sp_minutes.grid(row=1, column=5, sticky="w", pady=(0, 6))
-
-        ttk.Label(optf, text="Damage (kosong = auto)").grid(row=2, column=0, sticky="w")
-        self.ent_dmg = ttk.Entry(optf, width=8, textvariable=self.var_dmg)
-        self.ent_dmg.grid(row=3, column=0, sticky="w", pady=(0, 4))
-        ttk.Label(optf, text="Jeda hit (detik)").grid(row=2, column=1, sticky="w")
-        self.ent_delay = ttk.Entry(optf, width=8, textvariable=self.var_delay)
-        self.ent_delay.grid(row=3, column=1, sticky="w", pady=(0, 4))
-        ttk.Label(optf, text="Jarak maks (m)").grid(row=2, column=2, sticky="w")
-        self.ent_range = ttk.Entry(optf, width=8, textvariable=self.var_range)
-        self.ent_range.grid(row=3, column=2, sticky="w", pady=(0, 4))
-        self.chk_head = ttk.Checkbutton(optf, text="Sisipkan headshot", variable=self.var_head)
-        self.chk_head.grid(row=3, column=3, columnspan=2, sticky="w", pady=(0, 4))
         self.var_gb_enemies = tk.StringVar(value="1")
         self.var_gb_teammates = tk.StringVar(value="0")
-        ttk.Label(optf, text="Dummy musuh (min 1)").grid(row=2, column=5, sticky="w")
-        self.sp_gb_enemies = ttk.Spinbox(optf, from_=1, to=8, width=6, textvariable=self.var_gb_enemies)
-        self.sp_gb_enemies.grid(row=3, column=5, sticky="w", pady=(0, 4))
-        ttk.Label(optf, text="Dummy teman (se tim utama)").grid(row=4, column=0, sticky="w")
-        self.sp_gb_teammates = ttk.Spinbox(optf, from_=0, to=7, width=6, textvariable=self.var_gb_teammates)
-        self.sp_gb_teammates.grid(row=4, column=1, sticky="w")
-        ttk.Label(optf, text="GB: akun utama bikin room terkunci (sandi acak), dummy masuk sesuai peran — "
-                             "musuh di tim lawan (dihitung kill-nya), teman di tim utama (buat penuhi syarat "
-                             "minimal pemain, mis. 4v4 = 3 teman + 4 musuh). Tidak ada pemain random.\n"
-                             "Room AI/GB memakai map, mode, kills, menit. Latihan memakai durasi ±200 detik.",
-                  style="Dim.TLabel", justify="left").grid(row=5, column=0, columnspan=6, sticky="w", pady=(2, 0))
 
-        # --- tombol + preset ---
-        actf = ttk.Frame(f)
-        actf.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(10, 0))
-        self.btn_run = ttk.Button(actf, text="▶  Jalankan Bot", style="Accent.TButton", command=self.on_run_bot)
+        def cell(label, widget, r, c, pad=0):
+            tk.Label(inner, text=label, bg=PANEL, fg=DIM,
+                     font=font(8)).grid(row=r, column=c, sticky="w",
+                                        padx=(pad, 6), pady=(0, 2))
+            widget.grid(row=r + 1, column=c, sticky="ew", padx=(pad, 6), pady=(0, 8))
+
+        self.sp_ai = ttk.Spinbox(inner, from_=1, to=8, width=6,
+                                 textvariable=self.var_ai)
+        cell("Jumlah bot", self.sp_ai, 0, 0)
+        self.sp_seconds = ttk.Spinbox(inner, from_=10, to=900, increment=10,
+                                      width=6, textvariable=self.var_seconds)
+        cell("Lama (detik)", self.sp_seconds, 0, 1)
+        self.ent_dmg = ttk.Entry(inner, width=8, textvariable=self.var_dmg)
+        cell("Damage (auto)", self.ent_dmg, 0, 2)
+        self.ent_delay = ttk.Entry(inner, width=8, textvariable=self.var_delay)
+        cell("Jeda hit (dtk)", self.ent_delay, 0, 3)
+
+        self.ent_range = ttk.Entry(inner, width=8, textvariable=self.var_range)
+        cell("Jarak maks (m)", self.ent_range, 2, 0)
+        self.sp_kills = ttk.Spinbox(inner, from_=10, to=200, increment=10,
+                                    width=6, textvariable=self.var_kills)
+        cell("Kills", self.sp_kills, 2, 1)
+        self.sp_minutes = ttk.Spinbox(inner, from_=1, to=20, width=6,
+                                      textvariable=self.var_minutes)
+        cell("Menit match", self.sp_minutes, 2, 2)
+        self.cmb_map = ttk.Combobox(inner, values=MAPS, textvariable=self.var_map,
+                                    state="readonly", width=12)
+        cell("Map", self.cmb_map, 2, 3)
+
+        self.cmb_room_mode = ttk.Combobox(inner, values=MODE_LABELS,
+                                          textvariable=self.var_room_mode,
+                                          state="readonly", width=14)
+        cell("Mode room", self.cmb_room_mode, 4, 0)
+        self.cmb_room_mode.bind("<<ComboboxSelected>>", self._on_room_mode_change)
+        self.sp_gb_enemies = ttk.Spinbox(inner, from_=1, to=8, width=6,
+                                         textvariable=self.var_gb_enemies)
+        cell("Dummy musuh", self.sp_gb_enemies, 4, 1)
+        self.sp_gb_teammates = ttk.Spinbox(inner, from_=0, to=7, width=6,
+                                           textvariable=self.var_gb_teammates)
+        cell("Dummy teman", self.sp_gb_teammates, 4, 2)
+        self.chk_head = ttk.Checkbutton(inner, text="Sisipkan headshot",
+                                        variable=self.var_head,
+                                        style="Card.TCheckbutton")
+        self.chk_head.grid(row=5, column=3, sticky="w", pady=(10, 0))
+
+        # --- aksi ---
+        act = tk.Frame(left, bg=BG)
+        act.pack(fill="x", pady=(10, 0))
+        self.btn_run = make_button(act, "Jalankan Bot", self.on_run_bot,
+                                   kind="primary")
         self.btn_run.pack(side="left")
-        self.btn_stop = ttk.Button(actf, text="■  Stop", style="Danger.TButton", command=self.on_stop_bot,
-                                   state="disabled")
-        self.btn_stop.pack(side="left", padx=8)
-        ttk.Label(actf, text="Preset cepat:", style="Dim.TLabel").pack(side="left", padx=(16, 6))
-        ttk.Button(actf, text="💰 GB 1v1", command=self.preset_gb).pack(side="left", padx=3)
-        ttk.Button(actf, text="💰 GB 4v4", command=self.preset_gb44).pack(side="left", padx=3)
-        ttk.Button(actf, text="⚡ AI 60s", command=self.preset_ai).pack(side="left", padx=3)
-        ttk.Button(actf, text="🌐 Publik", command=self.preset_public).pack(side="left", padx=3)
-        ttk.Button(actf, text="🎓 Latihan", command=self.preset_training).pack(side="left", padx=3)
+        self.btn_stop = make_button(act, "Stop", self.on_stop_bot,
+                                    kind="danger")
+        self.btn_stop.configure(state="disabled")
+        self.btn_stop.pack(side="left", padx=(8, 0))
+        tk.Label(act, text="Preset", bg=BG, fg=FAINT,
+                 font=font(8)).pack(side="left", padx=(14, 6))
+        for text, fn in (("GB 1v1", self.preset_gb), ("GB 4v4", self.preset_gb44),
+                         ("AI 60s", self.preset_ai), ("Publik", self.preset_public),
+                         ("Latihan", self.preset_training)):
+            make_button(act, text, fn, kind="ghost", small=True).pack(
+                side="left", padx=2)
 
-        # --- status live ---
-        statf = ttk.LabelFrame(f, text="Status bot", padding=8)
-        statf.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(10, 0))
-        self.lbl_bot_phase = ttk.Label(statf, text="Belum jalan.")
-        self.lbl_bot_phase.grid(row=0, column=0, columnspan=5, sticky="w", pady=(0, 6))
-        self.lbl_hits = ttk.Label(statf, text="Hit: 0")
-        self.lbl_hits.grid(row=1, column=0, sticky="w")
-        self.lbl_kills = ttk.Label(statf, text="Kill: 0")
-        self.lbl_kills.grid(row=1, column=1, sticky="w", padx=16)
-        self.lbl_bots = ttk.Label(statf, text="Bot host: 0")
-        self.lbl_bots.grid(row=1, column=2, sticky="w", padx=16)
-        self.lbl_remain = ttk.Label(statf, text="sisa -", style="Dim.TLabel")
-        self.lbl_remain.grid(row=1, column=3, sticky="w", padx=16)
-        self.prog = ttk.Progressbar(statf, mode="determinate", maximum=100)
-        self.prog.grid(row=2, column=0, columnspan=5, sticky="ew", pady=(8, 0))
-        statf.columnconfigure(3, weight=1)
+        # --- monitor ---
+        card, inner = self._card(right, "Monitor")
+        card.pack(fill="x")
+        strow = tk.Frame(inner, bg=PANEL)
+        strow.pack(fill="x")
+        self.lbl_bot_phase = tk.Label(strow, text="Belum ada sesi berjalan",
+                                      bg=PANEL, fg=FG, font=font(9, "bold"),
+                                      anchor="w")
+        self.lbl_bot_phase.pack(side="left", fill="x", expand=True)
+        self.lbl_remain = tk.Label(strow, text="Sisa -", bg=PANEL, fg=DIM,
+                                   font=font(9), anchor="e")
+        self.lbl_remain.pack(side="right")
+        self.prog = self._bar(inner, height=8)
+        self.prog.pack(fill="x", pady=(8, 4))
+        brow = tk.Frame(inner, bg=PANEL)
+        brow.pack(fill="x")
+        self.lbl_elapsed = tk.Label(brow, text="Berjalan 00:00", bg=PANEL,
+                                    fg=DIM, font=font(8))
+        self.lbl_elapsed.pack(side="left")
+        self.lbl_pct = tk.Label(brow, text="0%", bg=PANEL, fg=DIM,
+                                font=font(8))
+        self.lbl_pct.pack(side="right")
+
+        tiles = tk.Frame(inner, bg=PANEL)
+        tiles.pack(fill="x", pady=(10, 0))
+        for c in range(2):
+            tiles.columnconfigure(c, weight=1, uniform="tile")
+        tf, self.lbl_hits, self.sub_hits = self._metric_tile(
+            tiles, "HIT", color="#7ee787")
+        tf.grid(row=0, column=0, sticky="nsew", padx=(0, 4), pady=4)
+        tf, self.lbl_kills, self.sub_kills = self._metric_tile(
+            tiles, "KILL", color=YELLOW)
+        tf.grid(row=0, column=1, sticky="nsew", padx=(4, 0), pady=4)
+        tf, self.lbl_exp, self.sub_exp = self._metric_tile(
+            tiles, "EXP SESI", color=ACCENT)
+        tf.grid(row=1, column=0, sticky="nsew", padx=(0, 4), pady=4)
+        tf, self.lbl_bots, self.sub_bots = self._metric_tile(
+            tiles, "PESERTA", color=FG)
+        tf.grid(row=1, column=1, sticky="nsew", padx=(4, 0), pady=4)
+
+        tk.Label(inner, text="Laju hit", bg=PANEL, fg=FAINT,
+                 font=font(8)).pack(anchor="w", pady=(6, 2))
+        self.spark = Sparkline(inner, height=34)
+        self.spark.pack(fill="x")
+
+        # --- proses ---
+        card, inner = self._card(right, "Proses akun")
+        card.pack(fill="x", pady=(8, 0))
+        self.steps = StepList(inner)
+        self.steps.pack(fill="x")
+        self.steps.set_phase("login")
+
+        # --- peserta ---
+        card, inner = self._card(right, "Peserta")
+        card.pack(fill="both", expand=True, pady=(8, 0))
+        self.participants_box = tk.Frame(inner, bg=PANEL)
+        self.participants_box.pack(fill="both", expand=True)
+        tk.Label(self.participants_box, text="Belum ada sesi.", bg=PANEL,
+                 fg=FAINT, font=font(9), anchor="w").pack(fill="x")
+
         self._update_bot_mode()
 
-    def _build_list_tab(self):
-        f = self.tab_list
-        cols = ("id", "role", "email", "status", "last")
-        self.accounts_view = ttk.Treeview(f, columns=cols, show="headings", height=14)
-        for c, title, w in (
-            ("id", "ID", 150), ("role", "Peran", 80), ("email", "Email", 260),
-            ("status", "Terdaftar", 90), ("last", "Terakhir login", 150),
-        ):
+    # ---------------- halaman: Akun ----------------
+    def _build_accounts_page(self, f):
+        f.grid_columnconfigure(0, weight=3)
+        f.grid_columnconfigure(1, weight=2)
+        f.grid_rowconfigure(1, weight=1)
+
+        # login manual
+        card, inner = self._card(f, "Login manual")
+        card.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        g = tk.Frame(inner, bg=PANEL)
+        g.pack(fill="x")
+        for c in range(6):
+            g.columnconfigure(c, weight=1 if c in (1, 3) else 0)
+        tk.Label(g, text="ID akun", bg=PANEL, fg=DIM,
+                 font=font(8)).grid(row=0, column=0, sticky="w")
+        self.ent_login_id = ttk.Entry(g, width=26)
+        self.ent_login_id.grid(row=1, column=0, sticky="ew", padx=(0, 10))
+        tk.Label(g, text="Password", bg=PANEL, fg=DIM,
+                 font=font(8)).grid(row=0, column=1, sticky="w")
+        self.ent_login_pw = ttk.Entry(g, width=22, show="*")
+        self.ent_login_pw.grid(row=1, column=1, sticky="ew", padx=(0, 10))
+        self.var_role = tk.StringVar(value=ROLE_UTAMA)
+        rolef = tk.Frame(g, bg=PANEL)
+        rolef.grid(row=1, column=2, sticky="w", padx=(0, 10))
+        ttk.Radiobutton(rolef, text="Utama", value=ROLE_UTAMA,
+                        variable=self.var_role,
+                        style="Card.TRadiobutton").pack(side="left")
+        ttk.Radiobutton(rolef, text="Dummy", value=ROLE_DUMMY,
+                        variable=self.var_role,
+                        style="Card.TRadiobutton").pack(side="left", padx=(10, 0))
+        self.var_save = tk.BooleanVar(value=True)
+        ttk.Checkbutton(g, text="Simpan ke daftar", variable=self.var_save,
+                        style="Card.TCheckbutton").grid(row=1, column=3,
+                                                        sticky="w", padx=(0, 10))
+        btns = tk.Frame(g, bg=PANEL)
+        btns.grid(row=1, column=4, columnspan=2, sticky="e")
+        self.btn_login = make_button(btns, "Login", self.on_login, kind="primary",
+                                     small=True)
+        self.btn_login.pack(side="left")
+        make_button(btns, "Atur nick", self.on_set_nick, kind="secondary",
+                    small=True).pack(side="left", padx=(6, 0))
+        make_button(btns, "Isi utama", self.fill_utama, kind="ghost",
+                    small=True).pack(side="left", padx=(6, 0))
+        self.lbl_login_result = tk.Label(inner, text="Belum login.", bg=PANEL,
+                                         fg=DIM, font=font(9), anchor="w",
+                                         justify="left")
+        self.lbl_login_result.pack(fill="x", pady=(10, 0))
+
+        # daftar akun
+        left = tk.Frame(f, bg=BG)
+        left.grid(row=1, column=0, sticky="nsew", padx=(0, 8))
+        bar = tk.Frame(left, bg=BG)
+        bar.pack(fill="x", pady=(0, 8))
+        make_button(bar, "Jadikan utama",
+                    lambda: self.on_set_role(ROLE_UTAMA), small=True).pack(side="left")
+        make_button(bar, "Jadikan dummy",
+                    lambda: self.on_set_role(ROLE_DUMMY), small=True).pack(
+            side="left", padx=(6, 0))
+        make_button(bar, "Salin ID", self.on_copy_selected, small=True).pack(
+            side="left", padx=(6, 0))
+        make_button(bar, "Jalankan bot", self.on_run_bot_selected, small=True).pack(
+            side="left", padx=(6, 0))
+        make_button(bar, "Hapus", self.on_delete_selected, kind="danger",
+                    small=True).pack(side="left", padx=(6, 0))
+        make_button(bar, "Muat ulang", self.refresh_accounts, kind="ghost",
+                    small=True).pack(side="right")
+        tcard, tinner = self._card(left)
+        tcard.pack(fill="both", expand=True)
+        cols = ("id", "role", "exp", "status")
+        self.accounts_view = ttk.Treeview(tinner, columns=cols, show="headings",
+                                          height=12, style="Accounts.Treeview")
+        for c, title, w in (("id", "ID", 170), ("role", "Peran", 90),
+                            ("exp", "EXP", 120), ("status", "Status", 110)):
             self.accounts_view.heading(c, text=title)
             self.accounts_view.column(c, width=w, anchor="w")
-        self.accounts_view.pack(fill="both", expand=True)
-        self.accounts_view.bind("<Double-1>", lambda e: self.on_login_selected())
-
-        btns = ttk.Frame(f)
-        btns.pack(fill="x", pady=(10, 0))
-        ttk.Button(btns, text="Login akun terpilih", command=self.on_login_selected).pack(side="left")
-        ttk.Button(btns, text="Jadikan akun utama", command=lambda: self.on_set_role(ROLE_UTAMA)).pack(side="left", padx=8)
-        ttk.Button(btns, text="Jadikan dummy", command=lambda: self.on_set_role(ROLE_DUMMY)).pack(side="left")
-        ttk.Button(btns, text="Salin ID & password", command=self.on_copy_selected).pack(side="left", padx=8)
-        ttk.Button(btns, text="Jalankan bot akun ini", command=self.on_run_bot_selected).pack(side="left", padx=8)
-        ttk.Button(btns, text="Hapus akun", command=self.on_delete_selected).pack(side="left")
-        ttk.Button(btns, text="Muat ulang", command=self.refresh_accounts).pack(side="right")
-
-    def _build_log_panel(self):
-        logf = ttk.LabelFrame(self, text="Log (interaktif)", padding=6)
-        logf.pack(fill="both", expand=False, padx=10, pady=(0, 10))
-        bar = ttk.Frame(logf)
-        bar.pack(fill="x", pady=(0, 4))
-        self.lbl_live = tk.Label(bar, text="○ idle", bg=BG, fg="#484f58",
-                                 font=("Consolas", 9, "bold"))
-        self.lbl_live.pack(side="left")
-        self.var_autoscroll = tk.BooleanVar(value=True)
-        ttk.Checkbutton(bar, text="Auto-scroll", variable=self.var_autoscroll).pack(side="left", padx=(12, 4))
-        self.var_show_proto = tk.BooleanVar(value=True)
-        ttk.Checkbutton(bar, text="Tampilkan paket protokol", variable=self.var_show_proto).pack(side="left", padx=4)
-        ttk.Button(bar, text="Salin log", command=self.copy_log).pack(side="right", padx=(4, 0))
-        ttk.Button(bar, text="Bersihkan", command=self.clear_log).pack(side="right")
-
-        wrap = ttk.Frame(logf)
-        wrap.pack(fill="both", expand=True)
-        self.logbox = tk.Text(wrap, height=13, bg=FIELD, fg=FG, relief="flat",
-                              insertbackground=FG, wrap="word", font=("Consolas", 9),
-                              padx=8, pady=6)
-        self.logbox.pack(side="left", fill="both", expand=True)
-        sb = ttk.Scrollbar(wrap, command=self.logbox.yview)
+        sb = ttk.Scrollbar(tinner, orient="vertical",
+                           command=self.accounts_view.yview)
+        self.accounts_view.configure(yscrollcommand=sb.set)
+        self.accounts_view.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
-        self.logbox.configure(yscrollcommand=sb.set)
+        self.accounts_view.bind("<<TreeviewSelect>>", self._on_select_account)
+        self.accounts_view.bind("<Double-1>", lambda _e: self.on_login_selected())
+
+        # detail akun
+        dcard, dinner = self._card(f, "Detail akun")
+        dcard.grid(row=1, column=1, sticky="nsew")
+        top = tk.Frame(dinner, bg=PANEL)
+        top.pack(fill="x")
+        self.detail_name = tk.Label(top, text="-", bg=PANEL, fg=FG,
+                                    font=font(14, "bold"), anchor="w")
+        self.detail_name.pack(fill="x")
+        self.detail_id = tk.Label(top, text="Pilih akun di daftar.", bg=PANEL,
+                                  fg=DIM, font=font(9), anchor="w")
+        self.detail_id.pack(fill="x", pady=(2, 0))
+        self.detail_role = tk.Label(top, text="", bg=PANEL, fg=ACCENT,
+                                    font=font(8, "bold"), anchor="w")
+        self.detail_role.pack(fill="x", pady=(4, 0))
+
+        expf = tk.Frame(dinner, bg=PANEL_HI, highlightbackground=BORDER,
+                        highlightthickness=1)
+        expf.pack(fill="x", pady=(10, 8))
+        exin = tk.Frame(expf, bg=PANEL_HI)
+        exin.pack(fill="x", padx=12, pady=10)
+        self.detail_rank = tk.Label(exin, text="Pangkat -", bg=PANEL_HI, fg=ACCENT,
+                                    font=font(10, "bold"), anchor="w")
+        self.detail_rank.pack(fill="x")
+        self.detail_exp_bar = self._bar(exin, height=8)
+        self.detail_exp_bar.configure(bg=PANEL_HI)
+        self.detail_exp_bar.pack(fill="x", pady=(6, 4))
+        self.detail_exp = tk.Label(exin, text="EXP -", bg=PANEL_HI, fg=DIM,
+                                   font=font(9), anchor="w")
+        self.detail_exp.pack(fill="x")
+
+        self.detail_fields = {}
+        fields = tk.Frame(dinner, bg=PANEL)
+        fields.pack(fill="x")
+        fields.columnconfigure(1, weight=1)
+        for i, (key, label) in enumerate((
+            ("email", "Email"), ("status", "Status"), ("last", "Terakhir login"),
+            ("gold", "Gold"), ("cash", "Cash"), ("weapon", "Senjata"),
+            ("kd", "Kills / deaths"), ("matches", "Match / menang"),
+            ("device", "Perangkat"), ("note", "Catatan"),
+        )):
+            tk.Label(fields, text=label, bg=PANEL, fg=FAINT,
+                     font=font(8)).grid(row=i, column=0, sticky="w", pady=2)
+            val = tk.Label(fields, text="-", bg=PANEL, fg=FG, font=font(9),
+                           anchor="w", justify="left")
+            val.grid(row=i, column=1, sticky="w", padx=(12, 0), pady=2)
+            self.detail_fields[key] = val
+
+    # ---------------- halaman: Dummy ----------------
+    def _build_dummy_page(self, f):
+        f.grid_columnconfigure(0, weight=1)
+        f.grid_rowconfigure(2, weight=1)
+
+        # statistik
+        card, inner = self._card(f, "Ringkasan akun dummy")
+        card.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        row = tk.Frame(inner, bg=PANEL)
+        row.pack(fill="x")
+        for c in range(3):
+            row.columnconfigure(c, weight=1, uniform="dstat")
+        for i, (title, attr, color) in enumerate((
+            ("TOTAL", "dummy_total", FG),
+            ("TERDAFTAR", "dummy_reg", GREEN),
+            ("BELUM DAFTAR", "dummy_unreg", YELLOW),
+        )):
+            tf, val, _sub = self._metric_tile(row, title, color=color)
+            tf.grid(row=0, column=i, sticky="nsew",
+                    padx=(0, 4) if i == 0 else (4, 4) if i == 1 else (4, 0))
+            setattr(self, attr, val)
+            val.configure(text="0")
+        self.dummy_bar = self._bar(inner, height=6, color=GREEN)
+        self.dummy_bar.pack(fill="x", pady=(10, 4))
+        self.dummy_bar_lbl = tk.Label(inner, text="0 / 0 terdaftar (0%)",
+                                      bg=PANEL, fg=DIM, font=font(9), anchor="w")
+        self.dummy_bar_lbl.pack(fill="x")
+
+        # aksi
+        card, inner = self._card(f, "Buat & daftar")
+        card.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        tk.Label(inner, text=(
+            "Email dummy tidak perlu verifikasi. Pendaftaran butuh captcha "
+            "Cloudflare: otomatis lewat Playwright, atau manual di browser."),
+            bg=PANEL, fg=FAINT, font=font(8), anchor="w", justify="left",
+            wraplength=900).pack(fill="x", pady=(0, 10))
+        row = tk.Frame(inner, bg=PANEL)
+        row.pack(fill="x")
+        tk.Label(row, text="Jumlah", bg=PANEL, fg=DIM,
+                 font=font(8)).pack(side="left", padx=(0, 6))
+        self.var_count = tk.StringVar(value="1")
+        ttk.Spinbox(row, from_=1, to=100, width=6,
+                    textvariable=self.var_count).pack(side="left", padx=(0, 12))
+        self.btn_gen = make_button(row, "Buat akun", self.on_generate,
+                                   kind="primary", small=True)
+        self.btn_gen.pack(side="left")
+        self.btn_auto = make_button(row, "Daftar otomatis", self.on_auto_register,
+                                    small=True)
+        self.btn_auto.pack(side="left", padx=(6, 0))
+        self.btn_manual = make_button(row, "Daftar manual", self.on_manual_register,
+                                      small=True)
+        self.btn_manual.pack(side="left", padx=(6, 0))
+        self.btn_check = make_button(row, "Cek login & simpan",
+                                     self.on_check_selected, small=True)
+        self.btn_check.pack(side="left", padx=(6, 0))
+        self.dummy_prog = self._bar(inner, height=6, color=ACCENT)
+        self.dummy_prog.pack(fill="x", pady=(12, 4))
+        self.lbl_dummy = tk.Label(inner, text="", bg=PANEL, fg=DIM,
+                                  font=font(9), anchor="w", justify="left")
+        self.lbl_dummy.pack(fill="x")
+
+        # kredensial
+        card, inner = self._card(f, "Kredensial terakhir")
+        card.grid(row=2, column=0, sticky="nsew")
+        self.txt_dummy = tk.Text(inner, height=8, bg=FIELD, fg=FG,
+                                 insertbackground=FG, relief="flat", bd=0,
+                                 highlightthickness=0, font=mfont(9),
+                                 padx=8, pady=6)
+        self.txt_dummy.pack(fill="both", expand=True)
+
+    # ---------------- log panel ----------------
+    def _build_log_panel(self, main):
+        wrap = tk.Frame(main, bg=PANEL, highlightbackground=BORDER,
+                        highlightthickness=1, bd=0)
+        wrap.grid(row=2, column=0, sticky="ew", padx=20, pady=(8, 14))
+        bar = tk.Frame(wrap, bg=PANEL)
+        bar.pack(fill="x", padx=10, pady=(6, 4))
+        self.dot_live = tk.Canvas(bar, width=10, height=10, bg=PANEL,
+                                  highlightthickness=0, bd=0)
+        self.dot_live.pack(side="left")
+        self.lbl_live = tk.Label(bar, text="IDLE", bg=PANEL, fg=FAINT,
+                                 font=font(8, "bold"))
+        self.lbl_live.pack(side="left", padx=(6, 12))
+        tk.Label(bar, text="Log", bg=PANEL, fg=FG,
+                 font=font(10, "bold")).pack(side="left", padx=(0, 12))
+        self.var_show_proto = tk.BooleanVar(value=False)
+        self.var_autoscroll = tk.BooleanVar(value=True)
+        for text, var, cmd in (("Protokol", self.var_show_proto, self._apply_log_filter),
+                               ("Auto-scroll", self.var_autoscroll, None)):
+            ttk.Checkbutton(bar, text=text, variable=var, command=cmd,
+                            style="Card.TCheckbutton").pack(side="left", padx=(0, 10))
+        make_button(bar, "Bersihkan", self.clear_log, kind="ghost",
+                    small=True).pack(side="right")
+        make_button(bar, "Salin", self.copy_log, kind="ghost",
+                    small=True).pack(side="right", padx=(0, 6))
+        self.btn_log_size = make_button(bar, "Perbesar", self.toggle_log_size,
+                                        kind="ghost", small=True)
+        self.btn_log_size.pack(side="right", padx=(0, 6))
+
+        self.logbox = tk.Text(wrap, height=8, bg=FIELD, fg=FG, relief="flat",
+                              bd=0, highlightthickness=0, insertbackground=FG,
+                              wrap="word", font=mfont(9), padx=10, pady=8)
+        self.logbox.pack(fill="both", expand=True, padx=1, pady=(0, 1))
         for tag, color in TAG_COLORS.items():
             self.logbox.tag_configure(tag, foreground=color,
-                                      font=("Consolas", 9, "bold") if tag in TAG_BOLD else ("Consolas", 9))
-        self.logbox.tag_configure("time", foreground="#484f58", font=("Consolas", 9))
-        self.logbox.tag_configure("flash", background="#1f3350")
+                                      font=mfont(9, "bold") if tag in TAG_BOLD
+                                      else mfont(9))
+        self.logbox.tag_configure("time", foreground=FAINT, font=mfont(8))
+        self.logbox.tag_configure("flash", background="#1b2d45")
+        self.logbox.tag_configure("cat_proto", elide=True)
         self.logbox.configure(state="disabled")
+
+    def _apply_log_filter(self):
+        hide = not self.var_show_proto.get()
+        try:
+            self.logbox.tag_configure("cat_proto", elide=hide)
+        except Exception:
+            pass
+
+    def toggle_log_size(self):
+        self._log_expanded = not self._log_expanded
+        self.logbox.configure(height=22 if self._log_expanded else 8)
+        self.btn_log_size.configure(
+            text="Perkecil" if self._log_expanded else "Perbesar")
 
     # ---------------- thread & queue ----------------
     def log(self, tag, text):
@@ -512,6 +1482,44 @@ class App(tk.Tk):
     def _set_status(self, text):
         self.lbl_status.configure(text=text)
 
+    def _set_state(self, text, kind="idle"):
+        self._state_text = text
+        self._state_kind = kind
+        self.lbl_state.configure(
+            text=text,
+            fg={"running": GREEN, "busy": ACCENT, "error": RED,
+                "ok": GREEN}.get(kind, DIM))
+        self._draw_state_dot()
+        if kind == "running":
+            self.ov_sess_state.configure(text="Berjalan", fg=GREEN)
+        elif kind == "busy":
+            self.ov_sess_state.configure(text="Memproses", fg=ACCENT)
+        elif kind == "error":
+            self.ov_sess_state.configure(text="Gagal", fg=RED)
+        else:
+            self.ov_sess_state.configure(text="Siap", fg=FG)
+
+    def _draw_state_dot(self, pulse=0.5):
+        c = self.dot_status
+        c.delete("all")
+        base = {"running": GREEN, "busy": ACCENT, "error": RED,
+                "ok": GREEN}.get(self._state_kind, FAINT)
+        if self._state_kind in ("running", "busy"):
+            col = blend(BORDER, base, 0.35 + 0.65 * pulse)
+        else:
+            col = base
+        c.create_oval(2, 2, 10, 10, fill=col, outline="")
+
+    def _draw_dot(self, color):
+        self.dot_status.delete("all")
+        self.dot_status.create_oval(2, 2, 10, 10, fill=color, outline="")
+
+    def _draw_spinner(self, angle, color):
+        c = self.spin_arc
+        c.delete("all")
+        c.create_arc(2, 2, 16, 16, start=angle, extent=260, style="arc",
+                     outline=color, width=2)
+
     def _pump(self):
         try:
             while True:
@@ -524,7 +1532,7 @@ class App(tk.Tk):
                 elif kind == "refresh":
                     self.refresh_accounts()
                 elif kind == "login_ok":
-                    self._login_done(item[1])
+                    self._login_done(item[1], item[2] if len(item) > 2 else None)
                 elif kind == "info":
                     messagebox.showinfo(item[1], item[2])
                 elif kind == "error":
@@ -533,6 +1541,9 @@ class App(tk.Tk):
                     self._set_busy(item[1])
                 elif kind == "label":
                     self.lbl_dummy.configure(text=item[1])
+                elif kind == "dummy_progress":
+                    i, n = item[1], max(1, item[2])
+                    self.dummy_prog.configure(value=100.0 * i / n)
                 elif kind == "stats":
                     self._apply_stats(item[1])
                 elif kind == "bot_done":
@@ -542,20 +1553,139 @@ class App(tk.Tk):
         self.after(80, self._pump)
 
     def _tick(self):
-        """Animasi: spinner, titik berdenyut, indikator LIVE, progress."""
-        if self.bot_running:
-            self._spin_i = (self._spin_i + 1) % len(SPINNER)
-            self.lbl_spin.configure(text=SPINNER[self._spin_i], fg=ACCENT)
-            self._pulse_i = (self._pulse_i + 1) % 10
-            self.lbl_dot.configure(text="●", fg=GREEN if self._pulse_i < 5 else "#1b4721")
-            self._live_i ^= 1
-            self.lbl_live.configure(text="● LIVE" if self._live_i else "○ LIVE",
-                                    fg=GREEN if self._live_i else "#1b4721")
+        self._spin_angle = (self._spin_angle + 36) % 360
+        if self.busy or self.bot_running:
+            self._draw_spinner(self._spin_angle, ACCENT)
         else:
-            self.lbl_spin.configure(text="")
-            self.lbl_dot.configure(text="●", fg="#484f58")
-            self.lbl_live.configure(text="○ idle", fg="#484f58")
-        self.after(100, self._tick)
+            self._draw_spinner(0, BORDER)
+        self._pulse = (self._pulse + 0.09) % 1.0
+        pulse = 0.5 - 0.5 * math.cos(self._pulse * 2.0 * math.pi)
+        self._draw_state_dot(pulse)
+        self._animate()
+        for b in list(self._bars):
+            try:
+                b.step_anim()
+            except Exception:
+                pass
+        if self.bot_running or self._session_alive():
+            self.steps.pulse(pulse)
+        # indikator LIVE di log
+        c = self.dot_live
+        c.delete("all")
+        if self.bot_running:
+            col = blend(BORDER, GREEN, 0.35 + 0.65 * pulse)
+            c.create_oval(1, 1, 9, 9, fill=col, outline="")
+            self.lbl_live.configure(text="LIVE", fg=GREEN)
+        else:
+            c.create_oval(1, 1, 9, 9, fill=FAINT, outline="")
+            self.lbl_live.configure(text="IDLE", fg=FAINT)
+        self.after(50, self._tick)
+
+    def _session_alive(self):
+        return bool(self.session.get("running"))
+
+    def _set_text(self, widget, text):
+        if self._label_text.get(widget) != text:
+            self._label_text[widget] = text
+            try:
+                widget.configure(text=text)
+            except Exception:
+                pass
+
+    def _set_sub(self, widget, text):
+        if self._label_text.get(widget) != text:
+            self._label_text[widget] = text
+            try:
+                widget.configure(text=text)
+            except Exception:
+                pass
+
+    def _animate(self):
+        t, s = self._target, self._shown
+        for k in t:
+            cur = s.get(k, 0.0)
+            diff = t[k] - cur
+            if abs(diff) < 0.05:
+                cur = t[k]
+            else:
+                cur += diff * 0.32
+            s[k] = cur
+        hits = int(round(s.get("hits", 0.0)))
+        kills = int(round(s.get("kills", 0.0)))
+        exp_gain = int(round(s.get("exp_gain", 0.0)))
+        exp_total = int(round(s.get("exp_total", 0.0)))
+        bots = int(round(s.get("bots", 0.0)))
+        rem = max(0.0, s.get("remaining", 0.0))
+        total = s.get("total", 0.0)
+        elapsed = max(0.0, total - rem) if total > 0 else 0.0
+        self._set_text(self.lbl_hits, str(hits))
+        self._set_text(self.lbl_kills, str(kills))
+        self._set_text(self.lbl_exp, "+" + fmt_num(exp_gain))
+        self._set_text(self.sub_exp, "total " + fmt_num(exp_total))
+        self._set_text(self.lbl_bots, str(bots))
+        self._set_text(self.sub_hits, "%.1f /dtk" % (hits / max(elapsed, 1.0)))
+        self._set_text(self.sub_kills, "%.2f /mnt" % (kills / max(elapsed, 1.0) * 60.0))
+        self._set_text(self.sub_bots, "dalam sesi")
+        self._set_text(self.lbl_remain, "Sisa " + (fmt_time(rem) if total > 0 else "-"))
+        self._set_text(self.lbl_elapsed, "Berjalan " + fmt_time(elapsed))
+        pct = 0
+        if total > 0:
+            pct = int(round(max(0.0, min(100.0, 100.0 * (1.0 - rem / total)))))
+        self._set_text(self.lbl_pct, "%d%%" % pct)
+        # kartu ringkasan
+        self._set_text(self.ov_sess_time, fmt_time(elapsed))
+        self._set_text(self.ov_sess_metrics, "Hit %d · Kill %d · EXP +%s"
+                       % (hits, kills, fmt_num(exp_gain)))
+        acct = self.session.get("account") or ""
+        self._set_text(self.ov_sess_account,
+                       ("Akun " + acct) if acct else "Belum ada sesi")
+        if self.bot_running:
+            st = self.session.get("phase") or "idle"
+            self._set_text(self.ov_sess_state, "Berjalan · " + st)
+            self._set_text(self.sub_bots, "peserta sesi")
+        # sparkline laju hit
+        now = time.time()
+        if self.bot_running and now - self._last_spark_time >= 0.5:
+            rate = (hits - self._last_hits_for_spark) / max(now - self._last_spark_time, 0.1)
+            self._last_hits_for_spark = hits
+            self._last_spark_time = now
+            self.spark.add(rate)
+
+    # ---------------- stats ----------------
+    def _apply_stats(self, st):
+        self.stats = st
+        acct = st.get("account") or "-"
+        phase = st.get("phase") or "-"
+        msg = st.get("message") or ""
+        self.lbl_bot_phase.configure(
+            text="%s · %s%s" % (acct, phase, (" · " + msg) if msg else ""))
+        self.steps.set_phase(phase)
+        self._set_active_participant(acct)
+        shots = int(st.get("shots") or 0)
+        kills = int(st.get("kills") or 0)
+        bots = int(st.get("bots") or 0)
+        if "exp" in st and st.get("exp") is not None:
+            self._target["exp_total"] = float(st.get("exp") or 0)
+        if "exp_gain" in st:
+            self._target["exp_gain"] = float(st.get("exp_gain") or 0)
+        self._target["hits"] = float(shots)
+        self._target["kills"] = float(kills)
+        self._target["bots"] = float(bots)
+        total = float(st.get("total") or 0)
+        rem = float(st.get("remaining") or 0)
+        self._target["remaining"] = rem
+        self._target["total"] = total
+        if total > 0:
+            pct = max(0.0, min(100.0, 100.0 * (1.0 - rem / total)))
+            self.prog.configure(value=pct)
+        self.session.update({
+            "phase": phase, "account": acct, "shots": shots, "kills": kills,
+            "exp": int(st.get("exp") or 0), "exp_gain": int(st.get("exp_gain") or 0),
+            "total": total, "remaining": rem,
+        })
+        if self.bot_running:
+            self._set_state("Berjalan · " + phase, "running")
+        self._update_overview_session()
 
     def _flash(self, widget, color=YELLOW):
         try:
@@ -564,51 +1694,59 @@ class App(tk.Tk):
         except Exception:
             pass
 
-    def _apply_stats(self, st):
-        self.stats = st
-        acct = st.get("account") or "-"
-        phase = st.get("phase") or "-"
-        msg = st.get("message") or ""
-        self.lbl_bot_phase.configure(text="Akun %s • %s%s" % (acct, phase, (" • " + msg) if msg else ""))
-        shots = int(st.get("shots") or 0)
-        kills = int(st.get("kills") or 0)
-        bots = int(st.get("bots") or 0)
-        if shots != self._last_hits:
-            self._last_hits = shots
-            self._flash(self.lbl_hits, "#7ee787")
-        if kills != self._last_kills:
-            self._last_kills = kills
-            self._flash(self.lbl_kills, YELLOW)
-        self.lbl_hits.configure(text="Hit: %d" % shots)
-        self.lbl_kills.configure(text="Kill: %d" % kills)
-        self.lbl_bots.configure(text="Bot host: %d" % bots)
-        total = float(st.get("total") or 0)
-        rem = float(st.get("remaining") or 0)
-        if total > 0:
-            pct = max(0.0, min(100.0, 100.0 * (1.0 - rem / total)))
-            self.prog.configure(value=pct)
-            self.lbl_remain.configure(text="sisa %.1fs" % max(0.0, rem))
-
+    # ---------------- log ----------------
     def _append_log(self, tag, text):
-        if tag in PROTO_TAGS and not self.var_show_proto.get():
-            return
         ts = time.strftime("%H:%M:%S")
         if len(text) > 420:
             text = text[:420] + "…"
+        cat = CATEGORY.get(tag, "bot")
+        tag_style = tag if tag in TAG_COLORS else "BOT"
+        self._log_entries.append((ts, tag, text, cat))
+        if len(self._log_entries) > 900:
+            self._log_entries = self._log_entries[-900:]
         self.logbox.configure(state="normal")
         start = self.logbox.index("end-1c")
-        self.logbox.insert("end", "%s " % ts, ("time",))
-        self.logbox.insert("end", "%s " % tag.rjust(3), (tag if tag in TAG_COLORS else "BOT",))
-        self.logbox.insert("end", text + "\n", (tag if tag in TAG_COLORS else "BOT",))
+        self.logbox.insert("end", "%s " % ts, ("time", "cat_" + cat))
+        self.logbox.insert("end", "%s " % tag.rjust(3), (tag_style, "cat_" + cat))
+        self.logbox.insert("end", text + "\n", (tag_style, "cat_" + cat))
         if tag in ("KILL", "HIT", "OK", "ERR"):
             end = self.logbox.index("end-1c")
             self.logbox.tag_add("flash", start, end)
             self.after(260, lambda s=start, e=end: self._unflash(s, e))
-        if int(self.logbox.index("end-1c").split(".")[0]) > 700:
+        if int(self.logbox.index("end-1c").split(".")[0]) > 900:
             self.logbox.delete("1.0", "120.0")
         if self.var_autoscroll.get():
             self.logbox.see("end")
         self.logbox.configure(state="disabled")
+        self._push_activity(tag, text)
+
+    def _push_activity(self, tag, text):
+        kind = None
+        if tag == "KILL":
+            kind = "kill"
+        elif tag == "OK":
+            kind = "ok"
+        elif tag in ("ERR", "!"):
+            kind = "err"
+        elif tag == "BOT" and any(k in text for k in (
+                "GB mulai", "GB selesai", "room GB", "match mulai", "room dibuat",
+                "latihan selesai", "login OK")):
+            kind = "info"
+        if not kind:
+            return
+        if len(text) > 160:
+            text = text[:160] + "…"
+        box = self.activity_box
+        try:
+            box.configure(state="normal")
+            if int(box.index("end-1c").split(".")[0]) > 80:
+                box.delete("1.0", "20.0")
+            box.insert("end", "%s  " % time.strftime("%H:%M:%S"), ("time",))
+            box.insert("end", text + "\n", (kind,))
+            box.see("end")
+            box.configure(state="disabled")
+        except Exception:
+            pass
 
     def _unflash(self, start, end):
         try:
@@ -625,6 +1763,7 @@ class App(tk.Tk):
             pass
 
     def clear_log(self):
+        self._log_entries = []
         self.logbox.configure(state="normal")
         self.logbox.delete("1.0", "end")
         self.logbox.configure(state="disabled")
@@ -632,11 +1771,16 @@ class App(tk.Tk):
     def _set_busy(self, busy):
         self.busy = busy
         state = "disabled" if busy else "normal"
-        for w in (self.btn_login, self.btn_gen, self.btn_auto, self.btn_manual, self.btn_check):
+        for w in (self.btn_login, self.btn_gen, self.btn_auto, self.btn_manual,
+                  self.btn_check):
             try:
                 w.configure(state=state)
             except Exception:
                 pass
+        if busy:
+            self._set_state("Memproses", "busy")
+        elif not self.bot_running:
+            self._set_state("Siap", "idle")
 
     def run_bg(self, fn, on_error_title="Error"):
         if self.busy:
@@ -659,39 +1803,187 @@ class App(tk.Tk):
     def error(self, title, msg):
         self.q.put(("error", title, msg))
 
-    # ---------------- akun ----------------
+    # ---------------- akun & profil ----------------
+    def _profile_of(self, login, acc=None):
+        if login in self.profiles:
+            return self.profiles[login]
+        acc = acc or self.store.find(login)
+        return (acc or {}).get("profile")
+
     def refresh_accounts(self):
-        if not self.accounts_view:
+        view = getattr(self, "accounts_view", None)
+        if view is None:
             return
-        for i in self.accounts_view.get_children():
-            self.accounts_view.delete(i)
+        sel_id = None
+        try:
+            sel = view.selection()
+            if sel:
+                sel_id = view.item(sel[0], "values")[0]
+        except Exception:
+            pass
+        for i in view.get_children():
+            view.delete(i)
         for acc in self.store.accounts:
-            self.accounts_view.insert("", "end", values=(
-                acc.get("id"), "UTAMA" if acc.get("role") == ROLE_UTAMA else "dummy",
-                acc.get("email", ""), "ya" if acc.get("registered") else "belum",
-                acc.get("last_login", ""),
+            prof = acc.get("profile") or self.profiles.get(acc["id"]) or {}
+            view.insert("", "end", values=(
+                acc.get("id"),
+                "Utama" if acc.get("role") == ROLE_UTAMA else "Dummy",
+                fmt_num(prof.get("exp")) if prof else "-",
+                "Terdaftar" if acc.get("registered") else "Belum",
             ))
-        # combobox akun di tab bot
-        vals = ["(ketik manual)", "★ Semua akun dummy (batch)"]
+        if sel_id:
+            for i in view.get_children():
+                vals = view.item(i, "values")
+                if vals and vals[0] == sel_id:
+                    view.selection_set(i)
+                    break
+        vals = ["(ketik manual)", "Semua akun dummy (batch)"]
         for acc in self.store.accounts:
-            mark = "★" if acc.get("role") == ROLE_UTAMA else "•"
-            vals.append("%s %s [%s]%s" % (mark, acc.get("id"),
-                                         "utama" if acc.get("role") == ROLE_UTAMA else "dummy",
-                                         "" if acc.get("registered") else " (belum daftar)"))
+            mark = "utama" if acc.get("role") == ROLE_UTAMA else "dummy"
+            vals.append("%s — %s%s" % (
+                acc.get("id"), mark, "" if acc.get("registered") else " (belum daftar)"))
         if hasattr(self, "cmb_bot_account"):
             self.cmb_bot_account.configure(values=vals)
             if self.var_bot_account.get() not in vals:
                 self.var_bot_account.set(vals[0])
         utama = self.store.utama()
-        self.set_status("Akun utama: %s | total: %d | %s" % (
-            utama.get("id") if utama else "(belum ada)", len(self.store.accounts), self.store.path))
+        self.set_status("Akun utama: %s | total: %d akun\n%s" % (
+            utama.get("id") if utama else "(belum ada)", len(self.store.accounts),
+            self.store.path))
+        self._update_overview()
+        self._update_dummy_stats()
+        acc = self.selected_account()
+        self._update_detail(acc)
 
     def selected_account(self):
-        sel = self.accounts_view.selection() if self.accounts_view else ()
+        sel = self.accounts_view.selection() if getattr(self, "accounts_view", None) else ()
         if not sel:
             return None
         vals = self.accounts_view.item(sel[0], "values")
         return self.store.find(vals[0]) if vals else None
+
+    def _on_select_account(self, _ev=None):
+        self._update_detail(self.selected_account())
+
+    def _update_overview_session(self):
+        pass
+
+    def _update_overview(self):
+        utama = self.store.utama()
+        if utama:
+            prof = self._profile_of(utama["id"], utama) or {}
+            name = prof.get("name") or utama["id"]
+            self.ov_main_name.configure(text=name)
+            self.ov_main_sub.configure(text="%s · %s" % (
+                utama["id"], utama.get("email") or "-"))
+            self.ov_main_rank.configure(
+                text=rank_label(prof.get("rank")) if prof else "Data akun belum dimuat")
+            self.ov_main_exp.configure(text="EXP %s (%d%%)" % (
+                fmt_num(prof.get("exp") or 0), int(round(exp_percent(prof)))))
+            self.ov_main_bar.configure(value=exp_percent(prof))
+            self.ov_main_gold.configure(text="Gold " + fmt_num(prof.get("gold") or 0))
+            self.ov_main_cash.configure(text="Cash " + fmt_num(prof.get("cash") or 0))
+            wname = prof.get("weapon") or "-"
+            self.ov_main_weapon.configure(text="Senjata " + (wname or "-"))
+        else:
+            self.ov_main_name.configure(text="Belum ada akun utama")
+            self.ov_main_sub.configure(text="Pilih akun di halaman Akun")
+            self.ov_main_rank.configure(text="-")
+            self.ov_main_exp.configure(text="EXP 0 (0%)")
+            self.ov_main_bar.configure(value=0)
+            self.ov_main_gold.configure(text="Gold 0")
+            self.ov_main_cash.configure(text="Cash 0")
+            self.ov_main_weapon.configure(text="Senjata -")
+        dummies = self.store.dummies()
+        reg = len([d for d in dummies if d.get("registered")])
+        total = len(dummies)
+        pct = 100.0 * reg / total if total else 0.0
+        self.ov_dummy_big.configure(text="%d / %d" % (reg, total))
+        self.ov_dummy_bar.configure(value=pct)
+        self.ov_dummy_hint.configure(text="%d belum terdaftar" % (total - reg))
+        self._update_dummy_stats()
+
+    def _update_dummy_stats(self):
+        if not hasattr(self, "dummy_total"):
+            return
+        dummies = self.store.dummies()
+        reg = len([d for d in dummies if d.get("registered")])
+        total = len(dummies)
+        pct = 100.0 * reg / total if total else 0.0
+        self.dummy_total.configure(text=str(total))
+        self.dummy_reg.configure(text=str(reg))
+        self.dummy_unreg.configure(text=str(total - reg))
+        self.dummy_bar.configure(value=pct)
+        self.dummy_bar_lbl.configure(
+            text="%d / %d terdaftar (%d%%)" % (reg, total, int(round(pct))))
+
+    def _update_detail(self, acc):
+        if not hasattr(self, "detail_name"):
+            return
+        if not acc:
+            self.detail_name.configure(text="-")
+            self.detail_id.configure(text="Pilih akun di daftar.")
+            self.detail_role.configure(text="")
+            self.detail_rank.configure(text="Pangkat -")
+            self.detail_exp.configure(text="EXP -")
+            self.detail_exp_bar.configure(value=0)
+            for k in self.detail_fields:
+                self.detail_fields[k].configure(text="-")
+            return
+        prof = self._profile_of(acc["id"], acc) or {}
+        role = "AKUN UTAMA" if acc.get("role") == ROLE_UTAMA else "DUMMY"
+        self.detail_name.configure(text=prof.get("name") or acc["id"])
+        self.detail_id.configure(text="%s · %s" % (
+            acc["id"], "akun utama" if acc.get("role") == ROLE_UTAMA else "dummy"))
+        self.detail_role.configure(text=role,
+                                   fg=ACCENT if acc.get("role") == ROLE_UTAMA else DIM)
+        if prof:
+            self.detail_rank.configure(text=rank_label(prof.get("rank")))
+            next_exp = prof.get("next") or 0
+            exp_txt = fmt_num(prof.get("exp") or 0)
+            if next_exp:
+                exp_txt += " / " + fmt_num(next_exp)
+            self.detail_exp.configure(text="EXP %s (%d%%)" % (
+                exp_txt, int(round(exp_percent(prof)))))
+            self.detail_exp_bar.configure(value=exp_percent(prof))
+        else:
+            self.detail_rank.configure(text="Data akun belum dimuat")
+            self.detail_exp.configure(text="Login akun ini untuk memuat EXP dan rank.")
+            self.detail_exp_bar.configure(value=0)
+        wname = prof.get("weapon") or ""
+        if wname:
+            try:
+                dmg = weapon_damage({"equip": {"1": wname}})
+                wtext = "%s (dmg %s)" % (wname, dmg)
+            except Exception:
+                wtext = wname
+        else:
+            wtext = "-"
+        kd = "-"
+        if prof:
+            k = prof.get("kills") or 0
+            d = prof.get("deaths") or 0
+            hs = int(round(100.0 * (prof.get("heads") or 0) / k)) if k else 0
+            kd = "%s / %s · HS %d%%" % (fmt_num(k), fmt_num(d), hs)
+        matches = "-"
+        if prof:
+            matches = "%s / %s menang" % (
+                fmt_num(prof.get("matches") or 0), fmt_num(prof.get("wins") or 0))
+        dev = acc.get("device") or ""
+        vals = {
+            "email": acc.get("email") or "-",
+            "status": "Terdaftar" if acc.get("registered") else "Belum terdaftar",
+            "last": acc.get("last_login") or "-",
+            "gold": fmt_num(prof.get("gold") or 0) if prof else "-",
+            "cash": fmt_num(prof.get("cash") or 0) if prof else "-",
+            "weapon": wtext,
+            "kd": kd,
+            "matches": matches,
+            "device": (dev[:12] + "…") if len(dev) > 12 else (dev or "-"),
+            "note": acc.get("note") or "-",
+        }
+        for k, v in vals.items():
+            self.detail_fields[k].configure(text=v)
 
     def fill_utama(self):
         acc = self.store.utama()
@@ -733,13 +2025,25 @@ class App(tk.Tk):
                     last_login=time.strftime("%Y-%m-%d %H:%M:%S"),
                 )
                 self.store.set_role(login, role)
-            self.q.put(("login_ok", acct))
+                if acct:
+                    self.store.save_profile(login, acct)
+            self.q.put(("login_ok", acct, login))
 
         self.run_bg(job, "Login gagal")
 
-    def _login_done(self, acct):
-        self.lbl_login_result.configure(text="Login OK — " + short_acct(acct))
+    def _login_done(self, acct, login=None):
+        if login and acct:
+            prof = profile_from_acct(acct, login)
+            if prof:
+                self.profiles[login] = prof
+            try:
+                self.store.save_profile(login, acct)
+            except Exception:
+                pass
+        self.lbl_login_result.configure(text="Login berhasil: " + short_acct(acct))
         self.log("OK", "login sukses: " + short_acct(acct))
+        self._set_state("Login berhasil", "ok")
+        self.refresh_accounts()
 
     def on_set_nick(self):
         login = self.ent_login_id.get().strip()
@@ -747,7 +2051,8 @@ class App(tk.Tk):
         if not login or not pw:
             messagebox.showwarning("Atur nick", "Isi ID dan password dulu.")
             return
-        nick = simpledialog.askstring("Atur nick", "Nick baru (2-16 huruf/angka/spasi):", parent=self)
+        nick = simpledialog.askstring("Atur nick", "Nick baru (2-16 huruf/angka/spasi):",
+                                      parent=self)
         if not nick:
             return
         nick = nick.strip()
@@ -767,7 +2072,7 @@ class App(tk.Tk):
                 acct = client.acct
             finally:
                 client.close()
-            self.q.put(("login_ok", acct))
+            self.q.put(("login_ok", acct, login))
             self.log("OK", "nick %s tersimpan untuk %s" % (nick, login))
 
         self.run_bg(job, "Atur nick gagal")
@@ -791,7 +2096,9 @@ class App(tk.Tk):
                 client.close()
             self.store.upsert(login, pw, device=device, fp=fp, registered=True,
                               last_login=time.strftime("%Y-%m-%d %H:%M:%S"))
-            self.q.put(("login_ok", acct))
+            if acct:
+                self.store.save_profile(login, acct)
+            self.q.put(("login_ok", acct, login))
 
         self.run_bg(job, "Login gagal")
 
@@ -811,6 +2118,7 @@ class App(tk.Tk):
         self._set_dummy_text("\n".join(rows))
         self.q.put(("label", "%d akun dummy dibuat (belum didaftarkan)." % n))
         self.log("GUI", "%d kredensial dummy dibuat" % n)
+        self.refresh_accounts()
 
     def _set_dummy_text(self, text):
         self.txt_dummy.delete("1.0", "end")
@@ -823,7 +2131,7 @@ class App(tk.Tk):
         pending = self._unregistered()
         if not pending:
             messagebox.showinfo("Akun dummy", "Tidak ada akun dummy yang belum terdaftar.\n"
-                                              "Klik 'Generate kredensial dummy' dulu.")
+                                              "Klik 'Buat akun' dulu.")
             return
         try:
             from . import captcha
@@ -834,16 +2142,18 @@ class App(tk.Tk):
                 "Playwright belum ada",
                 "Daftar otomatis butuh Playwright untuk captcha Turnstile:\n\n"
                 "    pip install playwright\n    playwright install chromium\n\n"
-                "Atau pakai tombol 'Daftar manual lewat browser'.")
+                "Atau pakai tombol 'Daftar manual'.")
             return
 
         def job():
             from . import captcha
             ok = 0
             gagal = 0
+            total = len(pending)
+            self.q.put(("dummy_progress", 0, total))
             with captcha.TurnstileSession() as sess:
                 for i, acc in enumerate(pending, 1):
-                    self.q.put(("label", "Mendaftarkan %d/%d: %s..." % (i, len(pending), acc["id"])))
+                    self.q.put(("label", "Mendaftarkan %d/%d: %s..." % (i, total, acc["id"])))
                     device = acc.get("device") or make_device()
                     fp = acc.get("fp") or make_fp()
                     try:
@@ -857,6 +2167,7 @@ class App(tk.Tk):
                                 token = sess.token(timeout=60)
                                 self._register_once(acc, token, device, fp)
                                 ok += 1
+                                self.q.put(("dummy_progress", i, total))
                                 continue
                             except Exception as exc2:
                                 exc = exc2
@@ -867,6 +2178,7 @@ class App(tk.Tk):
                         gagal += 1
                         self.log("ERR", "dummy %s gagal: %s" % (acc["id"], exc))
                         self.store.upsert(acc["id"], note="gagal daftar: %s" % exc)
+                    self.q.put(("dummy_progress", i, total))
             self.q.put(("label", "Selesai: %d berhasil, %d gagal." % (ok, gagal)))
             self.q.put(("info", "Akun dummy", "Selesai: %d berhasil, %d gagal." % (ok, gagal)))
 
@@ -885,6 +2197,10 @@ class App(tk.Tk):
             device=device, fp=fp, registered=True, note="",
             last_login=time.strftime("%Y-%m-%d %H:%M:%S"),
         )
+        if acct:
+            prof = self.store.save_profile(acc["id"], acct)
+            if prof:
+                self.profiles[acc["id"]] = prof
         self.log("OK", "daftar OK %s -> %s" % (acc["id"], short_acct(acct)))
         return acct
 
@@ -892,6 +2208,7 @@ class App(tk.Tk):
         pending = self._unregistered()
         if not pending:
             pending = [self.store.generate_dummy()]
+            self.refresh_accounts()
         acc = pending[0]
         text = "ID: %s\nEmail: %s\nPassword: %s" % (acc["id"], acc["email"], acc["password"])
         self._set_dummy_text(text)
@@ -900,14 +2217,14 @@ class App(tk.Tk):
             self.clipboard_append("%s\n%s\n%s" % (acc["id"], acc["email"], acc["password"]))
         except Exception:
             pass
-        self.q.put(("label", "Kredensial disalin ke clipboard. Daftar di browser (DAFTAR), pakai email bebas — "
-                             "tidak perlu verifikasi. Setelah itu klik 'Cek login & simpan'."))
+        self.q.put(("label", "Kredensial disalin ke clipboard. Daftar di browser, "
+                             "lalu klik 'Cek login & simpan'."))
         webbrowser.open(SITE)
 
     def on_check_selected(self):
         acc = self.selected_account() or (self._unregistered() or [None])[0]
         if not acc:
-            messagebox.showinfo("Cek login", "Pilih akun di tab 'Daftar Akun' dulu.")
+            messagebox.showinfo("Cek login", "Pilih akun di halaman Akun dulu.")
             return
         login, pw = acc["id"], acc.get("password", "")
 
@@ -921,9 +2238,12 @@ class App(tk.Tk):
             finally:
                 acct = client.acct
                 client.close()
-            self.store.upsert(login, pw, role=acc.get("role") or ROLE_DUMMY, device=device, fp=fp,
-                              registered=True, note="", last_login=time.strftime("%Y-%m-%d %H:%M:%S"))
-            self.q.put(("login_ok", acct))
+            self.store.upsert(login, pw, role=acc.get("role") or ROLE_DUMMY,
+                              device=device, fp=fp, registered=True, note="",
+                              last_login=time.strftime("%Y-%m-%d %H:%M:%S"))
+            if acct:
+                self.store.save_profile(login, acct)
+            self.q.put(("login_ok", acct, login))
             self.q.put(("label", "Akun %s valid & tersimpan." % login))
 
         self.run_bg(job, "Cek login gagal")
@@ -951,8 +2271,11 @@ class App(tk.Tk):
         acc = self.selected_account()
         if not acc:
             return
-        if messagebox.askyesno("Hapus akun", "Hapus %s dari daftar? (akun di server tidak terhapus)" % acc["id"]):
+        if messagebox.askyesno("Hapus akun",
+                               "Hapus %s dari daftar? (akun di server tidak terhapus)"
+                               % acc["id"]):
             self.store.remove(acc["id"])
+            self.profiles.pop(acc["id"], None)
             self.refresh_accounts()
 
     # ---------------- bot tab ----------------
@@ -961,6 +2284,8 @@ class App(tk.Tk):
         is_ai = mode == "ai"
         is_gb = mode == "gb"
         room_opts = mode in ("ai", "gb")
+        for val, opt in getattr(self, "_mode_options", {}).items():
+            opt.set_state(val == mode)
         self.sp_ai.configure(state="normal" if is_ai else "disabled")
         for w in (self.sp_kills, self.sp_minutes):
             w.configure(state="normal" if room_opts else "disabled")
@@ -972,16 +2297,15 @@ class App(tk.Tk):
 
     def _on_pick_bot_account(self, _ev=None):
         val = self.var_bot_account.get()
-        if val.startswith("(ketik manual)") or val.startswith("★"):
+        if val.startswith("(") or val.startswith("Semua akun dummy"):
             return
-        parts = val.split()
-        if len(parts) >= 2:
-            acc = self.store.find(parts[1])
-            if acc:
-                self.ent_bot_user.delete(0, "end")
-                self.ent_bot_user.insert(0, acc["id"])
-                self.ent_bot_pass.delete(0, "end")
-                self.ent_bot_pass.insert(0, acc.get("password", ""))
+        acc_id = val.split(" ")[0]
+        acc = self.store.find(acc_id)
+        if acc:
+            self.ent_bot_user.delete(0, "end")
+            self.ent_bot_user.insert(0, acc["id"])
+            self.ent_bot_pass.delete(0, "end")
+            self.ent_bot_pass.insert(0, acc.get("password", ""))
 
     def _on_room_mode_change(self, _ev=None):
         """Sesuaikan kills/menit/map ke default mode (seperti di game)."""
@@ -1039,7 +2363,7 @@ class App(tk.Tk):
         self.ent_bot_pass.delete(0, "end")
         self.ent_bot_pass.insert(0, acc.get("password", ""))
         self.var_bot_account.set("(ketik manual)")
-        self.nb.select(self.tab_bot)
+        self._show_page("bot")
         self.on_run_bot()
 
     def _registered_dummies(self, exclude=None):
@@ -1119,7 +2443,7 @@ class App(tk.Tk):
             if len(avail) < n_enemy:
                 messagebox.showinfo(
                     "GB", "Butuh minimal %d akun dummy musuh (tim lawan), tersedia %d.\n"
-                          "Buat + daftar akun dummy dulu di tab 'Akun Dummy'."
+                          "Buat + daftar akun dummy dulu di halaman Akun Dummy."
                           % (n_enemy, len(avail)))
                 return None
             picked = avail[:n_enemy + n_team]
@@ -1152,7 +2476,8 @@ class App(tk.Tk):
                 return None
             kills, minutes = ro
             kw.update(create=True, ai=ai, title="Bot GUI", map=self.var_map.get(),
-                      mode=mode_id(self.var_room_mode.get()), kills=kills, time_min=minutes)
+                      mode=mode_id(self.var_room_mode.get()), kills=kills,
+                      time_min=minutes)
         elif mode == "auto":
             kw.update(create=False, room="auto")
         elif mode == "room":
@@ -1167,7 +2492,7 @@ class App(tk.Tk):
 
         sel = self.var_bot_account.get()
         jobs = []
-        if sel.startswith("★"):
+        if sel.startswith("Semua akun dummy"):
             accs = [a for a in self.store.dummies() if a.get("registered")]
             if not accs:
                 messagebox.showinfo("Batch", "Belum ada akun dummy terdaftar.")
@@ -1189,6 +2514,41 @@ class App(tk.Tk):
             jobs.append(job)
         return {"kind": "bot", "jobs": jobs}
 
+    # ---------------- peserta & sesi ----------------
+    def _build_participants(self, spec):
+        for w in self.participants_box.winfo_children():
+            w.destroy()
+        self._participants = {}
+        self._active_participant = None
+        rows = []
+        if spec["kind"] == "gb":
+            rows.append((spec["main"]["user"], "Utama", ACCENT))
+            for d in spec["dummies"]:
+                if d.get("side") == "team":
+                    rows.append((d["user"], "Teman", GREEN))
+                else:
+                    rows.append((d["user"], "Musuh", RED))
+        else:
+            jobs = spec["jobs"]
+            role = "Akun" if len(jobs) == 1 else "Antrean"
+            for j in jobs:
+                rows.append((j["user"], role, DIM))
+        if not rows:
+            tk.Label(self.participants_box, text="Belum ada sesi.", bg=PANEL,
+                     fg=FAINT, font=font(9), anchor="w").pack(fill="x")
+            return
+        for user, role, color in rows:
+            row = ParticipantRow(self.participants_box, user, role, color)
+            row.pack(fill="x", pady=1)
+            self._participants[user] = row
+
+    def _set_active_participant(self, account):
+        if account == self._active_participant:
+            return
+        self._active_participant = account
+        for user, row in self._participants.items():
+            row.set_active(user == account)
+
     def on_run_bot(self):
         if self.bot_running:
             return
@@ -1197,23 +2557,38 @@ class App(tk.Tk):
             return
         self.bot_running = True
         self.stop_event = threading.Event()
-        self._last_hits = 0
-        self._last_kills = 0
+        self.stats = {}
+        self._target.update({"hits": 0.0, "kills": 0.0, "exp_gain": 0.0,
+                             "bots": 0.0, "remaining": 0.0, "total": 0.0})
+        self._shown.update({"hits": 0.0, "kills": 0.0, "exp_gain": 0.0,
+                            "bots": 0.0, "remaining": 0.0, "total": 0.0})
+        self._label_text = {}
         self.prog.configure(value=0)
-        self.lbl_hits.configure(text="Hit: 0")
-        self.lbl_kills.configure(text="Kill: 0")
-        self.lbl_bots.configure(text="Bot host: 0")
-        self.lbl_remain.configure(text="sisa -")
+        self.spark.clear()
+        self._last_spark_time = time.time()
+        self._last_hits_for_spark = 0
         self.lbl_bot_phase.configure(text="Menyiapkan bot...")
+        self.steps.set_phase("login")
+        self._build_participants(spec)
         self.btn_run.configure(state="disabled")
         self.btn_stop.configure(state="normal")
+        self.session.update({
+            "running": True, "started": time.time(), "phase": "login",
+            "account": "", "shots": 0, "kills": 0, "exp": 0, "exp_gain": 0,
+            "total": 0.0, "remaining": 0.0,
+        })
+        self._set_state("Berjalan", "running")
         if spec["kind"] == "gb":
             self._append_log("SYS", "mulai GB: utama %s + %d dummy (%s)" % (
                 spec["main"]["user"],
                 len(spec["dummies"]),
                 ", ".join(d["user"] for d in spec["dummies"])))
+            self._push_activity("SYS", "Mulai GB: %s + %d dummy" % (
+                spec["main"]["user"], len(spec["dummies"])))
         else:
             self._append_log("SYS", "mulai bot: %d job, mode=%s" % (
+                len(spec["jobs"]), self.var_bot_mode.get()))
+            self._push_activity("SYS", "Mulai bot: %d job, mode %s" % (
                 len(spec["jobs"]), self.var_bot_mode.get()))
 
         def worker():
@@ -1240,7 +2615,8 @@ class App(tk.Tk):
                         args = botmod.make_args(**job)
                         try:
                             code = botmod.run_bot(args, logger=self.botsink,
-                                                  stop_event=self.stop_event, on_stats=self.botstats)
+                                                  stop_event=self.stop_event,
+                                                  on_stats=self.botstats)
                         except Exception as exc:
                             self.q.put(("log", "ERR", "bot error: %s" % exc))
                             code = 99
@@ -1266,12 +2642,27 @@ class App(tk.Tk):
 
     def _bot_done(self):
         self.bot_running = False
+        stopped = self.stop_event.is_set()
+        self.session["running"] = False
         self.btn_run.configure(state="normal")
         self.btn_stop.configure(state="disabled")
-        self.prog.configure(value=0)
-        self.lbl_remain.configure(text="sisa -")
-        self.lbl_bot_phase.configure(text="Selesai. Siap dijalankan lagi.")
+        self.prog.configure(value=100.0 if not stopped else self.prog["value"])
+        if stopped:
+            self.lbl_bot_phase.configure(text="Dihentikan.")
+            self._set_state("Dihentikan", "idle")
+        else:
+            self.lbl_bot_phase.configure(text="Selesai.")
+            self.steps.set_phase("selesai")
+            self._set_state("Selesai", "ok")
+        self._set_active_participant(None)
         self._append_log("SYS", "bot selesai")
+        self._push_activity("SYS", "Sesi bot berakhir")
+        # ambil profil terbaru yang ditulis bot ke accounts.json
+        try:
+            self.store.load()
+        except Exception:
+            pass
+        self.refresh_accounts()
 
 
 def main():

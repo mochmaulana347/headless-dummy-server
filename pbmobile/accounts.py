@@ -35,6 +35,38 @@ def new_email(login, domain=EMAIL_DOMAIN):
     return "%s.%s@%s" % (login, _rand(4), domain)
 
 
+def _as_int(v, default=0):
+    try:
+        return int(v)
+    except Exception:
+        return default
+
+
+def profile_from_acct(acct, login=None):
+    """Ringkasan data akun dari paket `acct` server untuk disimpan/ditampilkan."""
+    if not acct:
+        return None
+    stats = acct.get("stats") or {}
+    equip = acct.get("equip") or {}
+    return {
+        "name": acct.get("name") or acct.get("login") or login or "",
+        "rank": _as_int(stats.get("rank")),
+        "exp": _as_int(stats.get("exp")),
+        "base": _as_int(stats.get("base")),
+        "next": _as_int(stats.get("next")),
+        "gold": _as_int(acct.get("gold")),
+        "cash": _as_int(acct.get("cash")),
+        "kills": _as_int(stats.get("kills")),
+        "deaths": _as_int(stats.get("deaths")),
+        "heads": _as_int(stats.get("heads")),
+        "matches": _as_int(stats.get("matches")),
+        "wins": _as_int(stats.get("wins")),
+        "assists": _as_int(stats.get("assists")),
+        "weapon": str(equip.get("1") or ""),
+        "need_nick": bool(acct.get("needNick")),
+    }
+
+
 class AccountStore:
     def __init__(self, path=DEFAULT_PATH):
         self.path = path
@@ -124,6 +156,18 @@ class AccountStore:
             acc["registered"] = True
             self.save()
         return acc
+
+    def save_profile(self, login, acct):
+        """Simpan ringkasan akun (rank, exp, gold, cash, statistik) dari paket acct."""
+        prof = profile_from_acct(acct, login)
+        if not prof:
+            return None
+        acc = self.find(login)
+        if acc is None:
+            return None
+        acc["profile"] = prof
+        self.save()
+        return prof
 
     def remove(self, login):
         acc = self.find(login)
