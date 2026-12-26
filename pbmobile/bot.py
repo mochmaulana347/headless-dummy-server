@@ -1103,6 +1103,8 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
         main_deaths = 0
         head_hits = 0
         end_msg = None
+        go_seen = False
+        main_hp = None
         # dummy ikut bergerak + satu dummy menembak sekali supaya dihitung
         # server sebagai pemain yang ikut bertanding (syarat hadiah/EXP)
         enemy_meta = {}
@@ -1137,6 +1139,10 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                         eid = str(ev.get("id"))
                         if eid in hp_map:
                             hp_map[eid] = float(ev.get("hp") or 0)
+                        elif eid == main_id:
+                            main_hp = float(ev.get("hp") or 0)
+                            emit("BOT", "utama kena hit dari %s (hp %s)"
+                                 % (ev.get("from"), main_hp))
                     elif t == "kill":
                         victim = str(ev.get("victim"))
                         killer = str(ev.get("killer"))
@@ -1176,7 +1182,10 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                         emit("BOT", "match selesai (pesan end)")
                         end = min(end, now + 1.5)
                     elif t == "go":
+                        go_seen = True
                         emit("BOT", "GO!")
+                    elif t == "loadp":
+                        emit("BOT", "loadp %s/%s" % (ev.get("n"), ev.get("of")))
                     elif t == "acct":
                         acct_now = ev.get("acct") or {}
                         if acct_now:
@@ -1293,8 +1302,8 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                 bits.append("%s t%s k%s d%s exp%s" % (
                     e.get("id"), e.get("team"), e.get("kills"),
                     e.get("deaths"), e.get("exp")))
-            emit("BOT", "end score=%s | %s" % (end_msg.get("score"),
-                                               " | ".join(bits[:4])))
+            emit("BOT", "end score=%s go=%s main_hp=%s | %s" % (
+                end_msg.get("score"), go_seen, main_hp, " | ".join(bits[:4])))
         match_secs = int(max(0.0, time.time() - t0))
         # tutup sesi battle dulu supaya server siap memproses hasil match
         for tb in list(battles.values()):

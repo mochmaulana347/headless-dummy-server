@@ -103,6 +103,9 @@ def main():
         s = str(text)
         if "hasil match" in s or "exp +" in s:
             state["result"] = s
+        if "end score" in s or s == "GO!":
+            print("DIAG:", s, flush=True)
+            state["result"] = s
 
     def on_stats(st):
         state["kills"] = max(state["kills"], int(st.get("kills") or 0))
