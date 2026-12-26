@@ -1,0 +1,16 @@
+name: live-check
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Cek live pbmobile.ch
+        run: python tests/live_check.py
