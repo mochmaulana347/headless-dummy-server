@@ -261,6 +261,9 @@ def run_match(battle, my_id, weapon, dmg, args, seconds):
     next_shot = 0.0
     next_inp = t0 + 60.0
     next_spawn = 0.0
+    next_loaded = t0 + 1.5
+    loaded_sent = 0
+    go_seen = False
     shots = 0
     kills = 0
 
@@ -286,7 +289,16 @@ def run_match(battle, my_id, weapon, dmg, args, seconds):
                 log("BOT", "match selesai (pesan end)")
                 end = min(end, now + 1.0)
             elif t == "go":
+                go_seen = True
                 log("BOT", "GO!")
+            elif t == "round":
+                log("BOT", "round: %s" % str(ev)[:120])
+
+        # kabari server kalau aset siap; ulangi sampai dapat 'go'
+        if not go_seen and now >= next_loaded and loaded_sent < 8:
+            battle.send_loaded()
+            loaded_sent += 1
+            next_loaded = now + 2.5
 
         # posisi rutin (~20 Hz)
         if now >= next_state and not battle.dead:

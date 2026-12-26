@@ -434,9 +434,10 @@ class BattleClient extends PMClient {
       const g = await this.take('game', attempt === 0 ? 8000 : 7000);
       if (g) { this.game = g; break; }
     }
-    this._sendJson({ t: 'loaded' });
     return m;
   }
+
+  sendLoaded() { this._sendJson({ t: 'loaded' }); }
 
   sendState() {
     const ent = {
@@ -704,6 +705,9 @@ async function runMatch(battle, myId, weapon, dmg, args, seconds, opts = {}) {
   let nextShot = 0;
   let nextInp = t0 + 60000;
   let nextSpawn = 0;
+  let nextLoaded = t0 + 1500;
+  let loadedSent = 0;
+  let goSeen = false;
   let shots = 0;
   let kills = 0;
 
@@ -719,8 +723,17 @@ async function runMatch(battle, myId, weapon, dmg, args, seconds, opts = {}) {
       } else if (ev.t === 'end') {
         log('BOT', 'match selesai (pesan end)');
       } else if (ev.t === 'go') {
+        goSeen = true;
         log('BOT', 'GO!');
+      } else if (ev.t === 'round') {
+        log('BOT', 'round: ' + JSON.stringify(ev).slice(0, 120));
       }
+    }
+
+    if (!goSeen && now >= nextLoaded && loadedSent < 8) {
+      battle.sendLoaded();
+      loadedSent += 1;
+      nextLoaded = now + 2500;
     }
 
     if (now >= nextState && !battle.dead) {

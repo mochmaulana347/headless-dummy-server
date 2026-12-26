@@ -73,23 +73,18 @@ def main():
     print("game msg:", json.dumps(battle.game)[:400] if battle.game else None)
     battle.weapon = weapon_item(acct)
 
-    # fase 1: tunggu pesan awal permainan (round/go/spawn/st/battle/srly)
-    t_end = time.time() + 8
-    while time.time() < t_end:
-        for ev in battle.poll():
-            print("event:", ev.get("t"), json.dumps(ev)[:200])
-        if battle.states:
-            break
-        time.sleep(0.05)
-    print("entitas st setelah 8s:", len(battle.states), list(battle.states.keys())[:10])
-
-    # fase 2: kirim posisi + nembak bot selama 25 detik
+    # fase 1+2: tunggu event sambil kirim loaded (ulang) + st + hit ke bot
     my_id = str(battle.sid)
-    end = time.time() + 25
+    t0 = time.time()
+    end = t0 + 32
     next_state = 0
+    next_loaded = t0 + 1.5
     next_shot = 0
+    loaded_sent = 0
+    go_seen = False
     shots = 0
     kills = 0
+    printed = set()
     while time.time() < end:
         now = time.time()
         for ev in battle.poll():
@@ -97,12 +92,22 @@ def main():
             if t == "kill":
                 if str(ev.get("killer")) == my_id:
                     kills += 1
-                print("event:", t, json.dumps(ev)[:200])
-            elif t in ("round", "go", "end", "hp", "error", "battle", "srly", "room"):
-                print("event:", t, json.dumps(ev)[:200])
-            elif t == "spawn":
-                if str(ev.get("id")) == my_id:
-                    battle.dead = False
+            if t in ("round", "go", "end", "error", "spawn", "kill"):
+                print("event:", t, json.dumps(ev)[:220])
+            elif t not in printed:
+                printed.add(t)
+                print("event:", t, json.dumps(ev)[:220])
+            if t == "go":
+                go_seen = True
+            if t == "spawn" and str(ev.get("id")) == my_id:
+                battle.dead = False
+            if t == "kill" and str(ev.get("victim")) == my_id:
+                battle.dead = True
+        if not go_seen and now >= next_loaded and loaded_sent < 10:
+            battle.send_loaded()
+            loaded_sent += 1
+            next_loaded = now + 2.5
+            print("kirim loaded #%d" % loaded_sent)
         if now >= next_state:
             battle.send_state()
             next_state = now + 0.05
@@ -119,7 +124,8 @@ def main():
             else:
                 next_shot = now + 0.3
         time.sleep(0.01)
-    print("selesai loop: entitas=%d, shots=%d, kills=%d" % (len(battle.states), shots, kills))
+    print("selesai loop: entitas=%d, shots=%d, kills=%d, go=%s" % (
+        len(battle.states), shots, kills, go_seen))
     print("tr_st sekarang:", battle.training_status())
     try:
         battle.leavegame()

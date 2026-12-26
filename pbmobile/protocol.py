@@ -566,8 +566,11 @@ class BattleClient(PMClient):
             if g is not None:
                 self.game = g
                 break
-        self._send({"t": "loaded"})
         return m
+
+    def send_loaded(self):
+        """Kabar bahwa aset sudah dimuat (client web mengirim ini setelah 'game')."""
+        self._send({"t": "loaded"})
 
     def send_state(self, x=None, y=None, z=None, yaw=None, pitch=None, weapon=None,
                    crouch=0, ground=1, moving=0, run=0, ts=None):
