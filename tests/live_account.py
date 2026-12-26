@@ -66,7 +66,7 @@ def main():
     c.close()
     time.sleep(0.3)
 
-    battle = BattleClient(LOBBY_URL, None, sid, tok, user, device=dev, fp=fp, log=log, edge=edge)
+    battle = BattleClient(None, None, sid, tok, user, device=dev, fp=fp, log=log, edge=edge)
     w = battle.connect()
     print("resume (/jogo) OK. welcome keys:", sorted(w.keys()), "edge:", w.get("edge"),
           "room:", json.dumps(w.get("room"))[:160])
