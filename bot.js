@@ -734,7 +734,8 @@ async function runMatch(battle, myId, weapon, dmg, args, seconds, opts = {}) {
   const gcfg = (battle.game && battle.game.game) || {};
   const bots = ownedBotEnts(battle.game, myId);
   if (bots.length) log('BOT', `bot milik host: ${bots.length} (${bots.map((b) => b.id).join(', ')})`);
-  const battleEnd = gcfg.ends ? Number(gcfg.ends) * 1000 : 0;
+  const nowSrv = Number((battle.game && battle.game.now) || 0);
+  const battleEnd = gcfg.ends && nowSrv ? Date.now() + (Number(gcfg.ends) - nowSrv) * 1000 : 0;
 
   while (Date.now() < endTime) {
     const now = Date.now();

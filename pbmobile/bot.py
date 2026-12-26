@@ -272,8 +272,10 @@ def run_match(battle, my_id, weapon, dmg, args, seconds):
         log("BOT", "bot milik host: %d (%s)" % (len(bots), ", ".join(b["id"] for b in bots)))
     battle_end = 0.0
     g = ((getattr(battle, "game", None) or {}).get("game") or {})
-    if g.get("ends"):
-        battle_end = float(g["ends"])
+    now_srv = float((getattr(battle, "game", None) or {}).get("now") or 0)
+    if g.get("ends") and now_srv:
+        # jam server bisa beda dari jam lokal: hitung sisa waktu dari 'now' server
+        battle_end = time.time() + (float(g["ends"]) - now_srv)
 
     while time.time() < end:
         now = time.time()

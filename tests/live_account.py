@@ -79,8 +79,13 @@ def main():
     dmg = weapon_damage(acct)
 
     t0 = time.time()
-    g_end = float(g.get("ends") or (time.time() + train_seconds))
-    end = min(t0 + train_seconds, max(t0 + 5, g_end - time.time() + 6))
+    now_srv = float(game_msg.get("now") or 0)
+    if g.get("ends") and now_srv:
+        remain = max(5.0, float(g["ends"]) - now_srv)
+    else:
+        remain = train_seconds
+    print("sisa waktu match (dari server): %.0fs" % remain)
+    end = t0 + min(train_seconds, remain + 6)
     next_state = 0.0
     next_shot = 0.0
     next_loaded = t0 + 1.5
