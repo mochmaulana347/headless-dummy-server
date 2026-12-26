@@ -14,6 +14,7 @@ Modul ini juga dipakai GUI (`pbmobile/gui.py`): `run_bot(args, logger=...,
 stop_event=..., on_stats=...)` bisa dihentikan dan melaporkan progres.
 """
 import argparse
+import random
 import sys
 import time
 
@@ -36,6 +37,7 @@ def make_args(**kw):
         range=80.0, head=False, weapon=103004, platform="pc", state_interval=0.05,
         wait_players=15.0, min_players=2, wait_start=180.0, auto_start=True,
         accounts=None, training_seconds=200.0, skip_training=False, training_only=False,
+        gb=False, gb_dummies="", gb_max=0, gb_pw=None,
     )
     for k, v in kw.items():
         defaults[k] = v
@@ -476,6 +478,460 @@ def run_match(battle, my_id, weapon, dmg, args, seconds,
     return shots, kills
 
 
+def _connect_login(cred, platform, emit, stop_event=None, attempts=3):
+    """Connect + login lobby dengan retry ringan kalau server menolak sementara."""
+    last = None
+    for i in range(attempts):
+        if _stopped(stop_event):
+            raise TimeoutError("dihentikan")
+        c = PMClient(device=cred.get("device") or None, fp=cred.get("fp") or None,
+                     platform=platform, log=emit)
+        try:
+            c.connect_lobby()
+            c.login(cred["user"], cred["password"])
+            return c
+        except AuthError as exc:
+            try:
+                c.close()
+            except Exception:
+                pass
+            last = exc
+            txt = (exc.text or "").lower()
+            if "desatualizado" in txt or "timeout" in txt or "sem servidor" in txt:
+                time.sleep(1.5 * (i + 1))
+                continue
+            raise
+        except Exception as exc:
+            try:
+                c.close()
+            except Exception:
+                pass
+            last = exc
+            time.sleep(1.2 * (i + 1))
+    raise last
+
+
+def _gb_dummy_list(args, store, main_user, emit):
+    """Daftar akun dummy korban untuk mode GB."""
+    out = []
+    if getattr(args, "gb_dummies", ""):
+        for item in str(args.gb_dummies).split(","):
+            item = item.strip()
+            if not item:
+                continue
+            login, _, pw = item.partition(":")
+            acc = store.find(login) or {}
+            out.append({
+                "user": login, "password": pw or acc.get("password") or "",
+                "device": acc.get("device") or None, "fp": acc.get("fp") or None,
+            })
+    else:
+        for acc in store.dummies():
+            if not acc.get("registered"):
+                continue
+            if acc.get("id") == main_user:
+                continue
+            out.append({
+                "user": acc["id"], "password": acc.get("password") or "",
+                "device": acc.get("device") or None, "fp": acc.get("fp") or None,
+            })
+    maxn = int(getattr(args, "gb_max", 0) or 0)
+    if maxn > 0:
+        out = out[:maxn]
+    seen = set()
+    uniq = []
+    for d in out:
+        if d["user"] in seen:
+            continue
+        seen.add(d["user"])
+        uniq.append(d)
+    return uniq
+
+
+def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
+    """Mode GB: akun utama eksekusi (nembak), akun dummy jadi korban.
+
+    Alur: login semua akun -> latihan otomatis kalau masih wajib -> akun utama
+    bikin room (ai=0) -> semua dummy join -> host start -> akun utama nembak
+    dummy terus-menerus (dummy diam lalu respawn) buat cari EXP.
+    """
+    emit = logger or log
+    stats = {"phase": "login", "account": None, "shots": 0, "kills": 0, "bots": 0,
+             "remaining": 0.0, "total": 0.0, "message": ""}
+    last_stats = [0.0]
+
+    def report(force=False, **kw):
+        stats.update(kw)
+        now = time.time()
+        if not force and now - last_stats[0] < 0.3:
+            return
+        last_stats[0] = now
+        if on_stats:
+            try:
+                on_stats(dict(stats))
+            except Exception:
+                pass
+
+    def plog(tag, text):
+        emit(tag, text)
+
+    store = AccountStore(args.accounts) if args.accounts else AccountStore()
+    main_login = args.user
+    if not main_login:
+        utama = store.utama()
+        main_login = utama.get("id") if utama else None
+    if not main_login:
+        emit("BOT", "GB butuh akun utama (--user atau akun utama tersimpan).")
+        return 1
+    main_acc = store.find(main_login) or {}
+    main_cred = {
+        "user": main_login,
+        "password": args.password or main_acc.get("password") or "",
+        "device": main_acc.get("device") or None,
+        "fp": main_acc.get("fp") or None,
+    }
+    if not main_cred["password"]:
+        emit("BOT", "Password akun utama %s belum diisi." % main_login)
+        return 1
+    if dummies is None:
+        dummies = _gb_dummy_list(args, store, main_login, emit)
+    dummies = [dict(d) for d in dummies if d.get("user") and d["user"] != main_login]
+    if not dummies:
+        emit("BOT", "GB tidak punya akun dummy korban. Buat/daftar akun dummy dulu di GUI.")
+        return 1
+    emit("BOT", "GB: utama=%s | dummy=%s" % (main_login, ", ".join(d["user"] for d in dummies)))
+    report(True, phase="login", account=main_login, message="cek akun")
+
+    creds = [main_cred] + dummies
+    # 1) pastikan semua akun lepas gerbang latihan (tr_st = 0)
+    for cred in creds:
+        if _stopped(stop_event):
+            emit("BOT", "dihentikan")
+            return 0
+        try:
+            probe = _connect_login(cred, args.platform, plog, stop_event)
+        except Exception as exc:
+            emit("BOT", "login %s gagal: %s" % (cred["user"], exc))
+            return 3
+        tr = None
+        try:
+            tr = probe.training_status()
+        except Exception:
+            pass
+        cred["edge"] = probe.edge
+        probe.close()
+        if tr in (1, 2) and not args.skip_training:
+            emit("BOT", "akun %s masih wajib latihan (tr=%s): latihan %ss dulu..."
+                 % (cred["user"], tr, args.training_seconds))
+            report(True, phase="latihan", account=cred["user"],
+                   message="latihan akun baru", remaining=float(args.training_seconds),
+                   total=float(args.training_seconds))
+            targs = make_args(user=cred["user"], password=cred["password"],
+                              training_only=True, training_seconds=args.training_seconds,
+                              nick=args.nick if cred is main_cred else "",
+                              platform=args.platform, accounts=args.accounts)
+            code = run_bot(targs, logger=logger, stop_event=stop_event, on_stats=on_stats)
+            if code != 0:
+                emit("BOT", "latihan %s gagal (kode %s)" % (cred["user"], code))
+                return 7
+            # segarkan device/fp dari store setelah latihan (akun baru dapat device)
+            acc_after = store.find(cred["user"]) or {}
+            cred["device"] = cred["device"] or acc_after.get("device") or None
+            cred["fp"] = cred["fp"] or acc_after.get("fp") or None
+        elif tr not in (0, 3, None):
+            emit("BOT", "peringatan: status latihan %s = %s" % (cred["user"], tr))
+        time.sleep(0.4)
+
+    hosts = {}
+    battles = {}
+    try:
+        # 2) login semua akun untuk lobby
+        for cred in creds:
+            if _stopped(stop_event):
+                emit("BOT", "dihentikan")
+                return 0
+            hosts[cred["user"]] = _connect_login(cred, args.platform, plog, stop_event)
+        main_c = hosts[main_login]
+        report(True, phase="room", message="buat room GB")
+
+        # 3) akun utama bikin room terkunci (password) supaya cuma dummy kita
+        #    yang masuk — bukan pemain random
+        room_pw = getattr(args, "gb_pw", None)
+        if room_pw is None:
+            room_pw = "".join(random.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(4))
+        room = main_c.create_room(
+            title=args.title or "GB EXP", map_name=args.map, mode=args.mode,
+            kills=args.kills, time_min=args.time_min, ai=0, pw=room_pw or "",
+        )
+        room_id = room.get("id")
+        if not room_id:
+            emit("BOT", "gagal membuat room GB")
+            return 4
+        emit("BOT", "room GB #%s dibuat (%s, %s, kills %s, %s menit, sandi '%s') — "
+                    "cuma akun utama + dummy kita yang masuk"
+             % (room_id, args.map, args.mode, args.kills, args.time_min, room_pw))
+        joined = []
+        for d in dummies:
+            c = hosts.get(d["user"])
+            if c is None:
+                continue
+            try:
+                c.join_room(room_id, pw=room_pw or None)
+                joined.append(d)
+                emit("BOT", "dummy %s masuk room" % d["user"])
+            except Exception as exc:
+                emit("BOT", "dummy %s gagal masuk room: %s" % (d["user"], exc))
+            time.sleep(0.25)
+        if not joined:
+            emit("BOT", "tidak ada dummy yang berhasil masuk room")
+            return 4
+
+        # 4) tunggu semua anggota masuk, lalu host start
+        need = 1 + len(joined)
+        deadline = time.time() + max(6.0, float(args.wait_players or 12))
+        while time.time() < deadline and room_players(room) < need:
+            if _stopped(stop_event):
+                break
+            for ev in main_c.poll():
+                if ev.get("t") == "room":
+                    room = ev.get("room") or room
+                elif ev.get("t") == "error":
+                    emit("BOT", "error: %s" % ev.get("text"))
+            time.sleep(0.2)
+        emit("BOT", "anggota room: %d/%d. Host kirim start." % (room_players(room), need))
+        main_c.start_match()
+
+        # 5) semua akun pindah ke game (battle)
+        for cred in [main_cred] + joined:
+            if _stopped(stop_event):
+                break
+            c = hosts.get(cred["user"])
+            if c is None:
+                continue
+            try:
+                u, k, _r = c.wait_start(timeout=15, stop_event=stop_event)
+            except Exception as exc:
+                emit("BOT", "start %s: %s" % (cred["user"], exc))
+                continue
+            sid0, tok0, edge0 = c.sid, c.tok, c.edge
+            dev0, fp0 = c.device, c.fp
+            c.close()
+            time.sleep(0.15)
+            tb = BattleClient(u, k, sid0, tok0, cred["user"], device=dev0, fp=fp0,
+                              platform=args.platform, log=plog, edge=edge0 or cred.get("edge"))
+            try:
+                tb.connect()
+            except Exception as exc:
+                emit("BOT", "battle %s gagal: %s" % (cred["user"], exc))
+                continue
+            battles[cred["user"]] = tb
+        if main_login not in battles:
+            emit("BOT", "koneksi battle akun utama gagal")
+            return 6
+        if len(battles) < 2:
+            emit("BOT", "hanya %d akun yang tersambung ke match (dummy gagal gabung?)"
+                 % len(battles))
+
+        main_b = battles[main_login]
+        main_id = str(main_b.sid)
+        main_acct = main_b.acct or main_acc
+        weapon = weapon_item(main_acct) or args.weapon
+        dmg = args.dmg if args.dmg is not None else weapon_damage(main_acct)
+        dummy_ids = {}
+        for uname, tb in battles.items():
+            if uname == main_login:
+                tb.weapon = weapon
+                continue
+            acct_d = tb.acct or {}
+            tb.weapon = weapon_item(acct_d) or 103004
+            dummy_ids[uname] = str(tb.sid)
+        if not dummy_ids:
+            emit("BOT", "tidak ada dummy di match")
+            return 6
+        emit("BOT", "GB mulai! utama=%s nembak dummy %s (dmg=%s, delay=%ss, %ss)"
+             % (main_id, ", ".join("%s=%s" % (u, i) for u, i in dummy_ids.items()),
+                dmg, args.delay, args.seconds))
+        report(True, phase="match", account=main_login, message="GB jalan",
+               shots=0, kills=0, remaining=float(args.seconds), total=float(args.seconds))
+
+        t0 = time.time()
+        g = ((getattr(main_b, "game", None) or {}).get("game") or {})
+        now_srv = float((getattr(main_b, "game", None) or {}).get("now") or 0)
+        battle_end = 0.0
+        if g.get("ends") and now_srv:
+            battle_end = time.time() + (float(g["ends"]) - now_srv)
+        end = t0 + args.seconds
+        next_state = 0.0
+        next_hit = 0.0
+        next_loaded = t0 + 1.0
+        next_inp = t0 + 60.0
+        next_report = t0 + 0.3
+        loaded_sent = {u: 0 for u in battles}
+        alive = {did: True for did in dummy_ids.values()}
+        hp_map = {did: 100.0 for did in dummy_ids.values()}
+        dead_since = {}
+        next_spawn = {}
+        sid_to_user = {str(tb.sid): u for u, tb in battles.items()}
+        shots = 0
+        kills = 0
+        deaths = 0
+
+        while time.time() < end:
+            now = time.time()
+            if _stopped(stop_event):
+                emit("BOT", "dihentikan")
+                break
+            if battle_end and now > battle_end + 5:
+                emit("BOT", "waktu match habis di server")
+                break
+            for uname, tb in battles.items():
+                for ev in tb.poll():
+                    t = ev.get("t")
+                    if t == "error":
+                        emit("BOT", "error (%s): %s" % (uname, ev.get("text")))
+                    elif t == "hp":
+                        eid = str(ev.get("id"))
+                        if eid in hp_map:
+                            hp_map[eid] = float(ev.get("hp") or 0)
+                    elif t == "kill":
+                        victim = str(ev.get("victim"))
+                        killer = str(ev.get("killer"))
+                        if victim in alive:
+                            alive[victim] = False
+                            hp_map[victim] = 0.0
+                            dead_since[victim] = now
+                            if killer == main_id:
+                                kills += 1
+                                deaths += 1
+                                emit("KILL", "kill %s (total %d)"
+                                     % (sid_to_user.get(victim, victim), kills))
+                                report(True, kills=kills, shots=shots)
+                    elif t == "spawn":
+                        eid = str(ev.get("id"))
+                        if eid in alive:
+                            alive[eid] = True
+                            hp_map[eid] = 100.0
+                            dead_since.pop(eid, None)
+                    elif t == "end":
+                        emit("BOT", "match selesai (pesan end)")
+                        end = min(end, now + 1.5)
+                    elif t == "go":
+                        emit("BOT", "GO!")
+                    elif t == "acct" and uname == main_login:
+                        acct_now = ev.get("acct") or {}
+                        if acct_now:
+                            emit("BOT", "acct utama: gold=%s exp=%s"
+                                 % (acct_now.get("gold"),
+                                    (acct_now.get("stats") or {}).get("exp")))
+            # kirim loaded (beberapa kali) ke semua akun
+            if now >= next_loaded:
+                for uname, tb in battles.items():
+                    if loaded_sent.get(uname, 0) < 3:
+                        tb.send_loaded()
+                        loaded_sent[uname] = loaded_sent.get(uname, 0) + 1
+                next_loaded = now + 2.5
+            # posisi rutin: dummy diam, yang mati berhenti kirim
+            if now >= next_state:
+                next_state = now + args.state_interval
+                for uname, tb in battles.items():
+                    is_main = (uname == main_login)
+                    if is_main:
+                        if not tb.dead:
+                            tb.send_state()
+                    else:
+                        if alive.get(str(tb.sid), True):
+                            tb.send_state()
+            # dummy yang mati minta respawn
+            for did, is_alive in list(alive.items()):
+                if is_alive:
+                    continue
+                when = next_spawn.get(did, 0.0)
+                if now >= when and now - dead_since.get(did, now) >= 3.0:
+                    uname = sid_to_user.get(did)
+                    tb = battles.get(uname)
+                    if tb is not None:
+                        tb.spawnme()
+                        next_spawn[did] = now + 2.0
+                        # optimis: tandai hidup lagi supaya target berputar
+                        alive[did] = True
+                        hp_map[did] = 100.0
+                        dead_since.pop(did, None)
+            # akun utama nembak dummy (pilih yang hp-nya masih paling besar)
+            if now >= next_hit:
+                if not main_b.dead:
+                    target = None
+                    best_hp = -1.0
+                    for did, is_alive in alive.items():
+                        if not is_alive:
+                            continue
+                        h = hp_map.get(did, 100.0)
+                        if h > best_hp:
+                            best_hp = h
+                            target = did
+                    if target is not None:
+                        if args.head and shots % 3 == 0:
+                            main_b.hit(target, dmg=dmg * 2.5, head=True, weapon=weapon)
+                        else:
+                            main_b.hit(target, dmg=dmg, weapon=weapon)
+                        shots += 1
+                        emit("HIT", "hit %s dmg %s" % (sid_to_user.get(target, target),
+                                                       round(dmg, 1)))
+                        next_hit = now + args.delay
+                    else:
+                        next_hit = now + 0.15
+                else:
+                    next_hit = now + 0.2
+            # laporan input untuk semua akun
+            if now >= next_inp:
+                for tb in battles.values():
+                    try:
+                        tb.inp(3, 8, 25)
+                    except Exception:
+                        pass
+                next_inp = now + 60.0
+            if now >= next_report:
+                next_report = now + 0.3
+                remain = max(0.0, min(end - now, (battle_end + 5 - now) if battle_end else 1e9))
+                ts = dict(stats)
+                ts.update({"shots": shots, "kills": kills, "remaining": remain,
+                           "total": float(args.seconds), "phase": "match",
+                           "bots": len(dummy_ids)})
+                stats.update(ts)
+                if on_stats:
+                    try:
+                        on_stats(dict(ts))
+                    except Exception:
+                        pass
+            time.sleep(0.01)
+
+        emit("BOT", "GB selesai: %d hit, %d kill (dummy mati %d kali)" % (shots, kills, deaths))
+        report(True, phase="selesai", shots=shots, kills=kills,
+               remaining=0.0, message="selesai")
+        # akun utama terbaru (kalau server mengirim update acct)
+        if main_b.acct:
+            stats_now = (main_b.acct.get("stats") or {})
+            emit("BOT", "akun utama sekarang: gold=%s exp=%s"
+                 % (main_b.acct.get("gold"), stats_now.get("exp")))
+        return 0
+    finally:
+        for tb in battles.values():
+            try:
+                tb.leavegame()
+            except Exception:
+                pass
+        time.sleep(0.2)
+        for tb in battles.values():
+            try:
+                tb.close()
+            except Exception:
+                pass
+        for c in hosts.values():
+            try:
+                c.close()
+            except Exception:
+                pass
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Bot headless PBMobile (pbmobile.ch)")
     ap.add_argument("--user", help="ID akun (kosong = pakai akun utama/dummy di accounts.json)")
@@ -509,8 +965,16 @@ def main(argv=None):
     ap.add_argument("--wait-start", dest="wait_start", type=float, default=180.0)
     ap.add_argument("--auto-start", dest="auto_start", action="store_true", default=True)
     ap.add_argument("--accounts", default=None)
+    ap.add_argument("--gb", action="store_true",
+                    help="mode GB: akun utama (--user) nembak akun dummy (kejar EXP)")
+    ap.add_argument("--gb-dummies", dest="gb_dummies", default="",
+                    help="daftar dummy manual untuk GB: id1:pass1,id2:pass2")
+    ap.add_argument("--gb-max", dest="gb_max", type=int, default=0,
+                    help="batas jumlah dummy GB (0 = semua dummy terdaftar)")
     args = ap.parse_args(argv)
     try:
+        if args.gb:
+            return run_gb(args)
         return run_bot(args)
     except KeyboardInterrupt:
         log("BOT", "dihentikan")

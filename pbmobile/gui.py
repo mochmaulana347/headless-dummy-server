@@ -296,17 +296,18 @@ class App(tk.Tk):
         modef.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
         self.var_bot_mode = tk.StringVar(value="ai")
         modes = [
-            ("ai", "Room AI — bikin room sendiri lalu main lawan bot (tanpa nunggu pemain lain)"),
+            ("gb", "GB — room khusus: akun utama nembak akun dummy (cari EXP, tanpa orang random)"),
+            ("ai", "Room AI — bikin room sendiri lalu main lawan bot"),
             ("auto", "Room publik — otomatis masuk room yang sedang menunggu"),
             ("room", "Room tertentu — masuk ke ID room yang diisi"),
             ("training", "Latihan akun baru — partida 3 menit lawan bot untuk buka gerbang akun"),
         ]
         for i, (val, label) in enumerate(modes):
             ttk.Radiobutton(modef, text=label, value=val, variable=self.var_bot_mode,
-                            command=self._update_bot_mode).grid(row=i // 2, column=i % 2, sticky="w", padx=(0, 12), pady=2)
+                            command=self._update_bot_mode).grid(row=i, column=0, sticky="w", padx=(0, 12), pady=1)
         self.ent_bot_room = ttk.Entry(modef, width=12)
-        ttk.Label(modef, text="ID room").grid(row=2, column=0, sticky="w", pady=(6, 0))
-        self.ent_bot_room.grid(row=2, column=1, sticky="w", pady=(6, 0))
+        ttk.Label(modef, text="ID room").grid(row=5, column=0, sticky="w", pady=(6, 0))
+        self.ent_bot_room.grid(row=5, column=0, sticky="w", padx=(64, 0), pady=(6, 0))
 
         # --- opsi ---
         optf = ttk.LabelFrame(f, text="3. Opsi", padding=8)
@@ -323,6 +324,7 @@ class App(tk.Tk):
         self.var_map = tk.StringVar(value="Downtown")
         self.var_room_mode = tk.StringVar(value="dm")
         self.var_head = tk.BooleanVar(value=False)
+        self.var_gb_max = tk.StringVar(value="0")
 
         ttk.Label(optf, text="Jumlah bot lawan").grid(row=0, column=0, sticky="w")
         self.sp_ai = ttk.Spinbox(optf, from_=1, to=8, width=6, textvariable=self.var_ai)
@@ -355,9 +357,13 @@ class App(tk.Tk):
         self.ent_range.grid(row=3, column=2, sticky="w", pady=(0, 4))
         self.chk_head = ttk.Checkbutton(optf, text="Sisipkan headshot", variable=self.var_head)
         self.chk_head.grid(row=3, column=3, columnspan=2, sticky="w", pady=(0, 4))
-        ttk.Label(optf, text="Pola 'Room AI' memakai jumlah bot, map, mode, kills, menit. "
-                             "Latihan memakai durasi ±200 detik.",
-                  style="Dim.TLabel").grid(row=4, column=0, columnspan=6, sticky="w", pady=(2, 0))
+        ttk.Label(optf, text="Maks dummy GB (0 = semua)").grid(row=2, column=5, sticky="w")
+        self.sp_gb_max = ttk.Spinbox(optf, from_=0, to=12, width=6, textvariable=self.var_gb_max)
+        self.sp_gb_max.grid(row=3, column=5, sticky="w", pady=(0, 4))
+        ttk.Label(optf, text="GB: akun utama bikin room terkunci (sandi acak), semua akun dummy terdaftar masuk "
+                             "jadi korban — tidak ada pemain random.\n"
+                             "Room AI/GB memakai map, mode, kills, menit. Latihan memakai durasi ±200 detik.",
+                  style="Dim.TLabel", justify="left").grid(row=4, column=0, columnspan=6, sticky="w", pady=(2, 0))
 
         # --- tombol + preset ---
         actf = ttk.Frame(f)
@@ -368,9 +374,10 @@ class App(tk.Tk):
                                    state="disabled")
         self.btn_stop.pack(side="left", padx=8)
         ttk.Label(actf, text="Preset cepat:", style="Dim.TLabel").pack(side="left", padx=(16, 6))
+        ttk.Button(actf, text="💰 GB cari EXP", command=self.preset_gb).pack(side="left", padx=3)
         ttk.Button(actf, text="⚡ AI 4 bot 60s", command=self.preset_ai).pack(side="left", padx=3)
-        ttk.Button(actf, text="🌐 Room publik 60s", command=self.preset_public).pack(side="left", padx=3)
-        ttk.Button(actf, text="🎓 Latihan 3 menit", command=self.preset_training).pack(side="left", padx=3)
+        ttk.Button(actf, text="🌐 Publik 60s", command=self.preset_public).pack(side="left", padx=3)
+        ttk.Button(actf, text="🎓 Latihan 3m", command=self.preset_training).pack(side="left", padx=3)
 
         # --- status live ---
         statf = ttk.LabelFrame(f, text="Status bot", padding=8)
@@ -908,10 +915,13 @@ class App(tk.Tk):
     def _update_bot_mode(self):
         mode = self.var_bot_mode.get()
         is_ai = mode == "ai"
-        for w in (self.sp_ai, self.sp_kills, self.sp_minutes):
-            w.configure(state="normal" if is_ai else "disabled")
+        room_opts = mode in ("ai", "gb")
+        self.sp_ai.configure(state="normal" if is_ai else "disabled")
+        for w in (self.sp_kills, self.sp_minutes):
+            w.configure(state="normal" if room_opts else "disabled")
         for w in (self.cmb_map, self.cmb_room_mode):
-            w.configure(state="readonly" if is_ai else "disabled")
+            w.configure(state="readonly" if room_opts else "disabled")
+        self.sp_gb_max.configure(state="normal" if mode == "gb" else "disabled")
         self.ent_bot_room.configure(state="normal" if mode == "room" else "disabled")
 
     def _on_pick_bot_account(self, _ev=None):
@@ -926,6 +936,14 @@ class App(tk.Tk):
                 self.ent_bot_user.insert(0, acc["id"])
                 self.ent_bot_pass.delete(0, "end")
                 self.ent_bot_pass.insert(0, acc.get("password", ""))
+
+    def preset_gb(self):
+        self.var_bot_mode.set("gb")
+        self.var_seconds.set("300")
+        self.var_kills.set("100")
+        self.var_minutes.set("15")
+        self.var_map.set("Downtown")
+        self._update_bot_mode()
 
     def preset_ai(self):
         self.var_bot_mode.set("ai")
@@ -956,8 +974,30 @@ class App(tk.Tk):
         self.nb.select(self.tab_bot)
         self.on_run_bot()
 
+    def _registered_dummies(self, exclude=None):
+        out = []
+        for a in self.store.dummies():
+            if not a.get("registered"):
+                continue
+            if exclude and a.get("id") == exclude:
+                continue
+            out.append({
+                "user": a["id"], "password": a.get("password", ""),
+                "device": a.get("device") or None, "fp": a.get("fp") or None,
+            })
+        return out
+
+    def _room_opts(self):
+        try:
+            kills = max(10, int(self.var_kills.get()))
+            minutes = max(1, int(self.var_minutes.get()))
+        except Exception:
+            messagebox.showerror("Opsi", "Kills / menit harus angka.")
+            return None
+        return kills, minutes
+
     def _bot_jobs(self):
-        """Susun daftar job bot dari form. Balikkan list kwargs atau None."""
+        """Susun job dari form. Balikkan dict {'kind': 'bot'|'gb', ...} atau None."""
         try:
             seconds = max(5.0, float(self.var_seconds.get()))
         except Exception:
@@ -983,14 +1023,53 @@ class App(tk.Tk):
             nick=self.ent_bot_nick.get().strip(), seconds=seconds, dmg=dmg,
             delay=delay, range=rng, head=head, platform="pc", auto_start=True,
         )
+
+        # ---- mode GB: akun utama + semua akun dummy di 1 room terkunci ----
+        if mode == "gb":
+            user = self.ent_bot_user.get().strip()
+            pw = self.ent_bot_pass.get()
+            if not user:
+                utama = self.store.utama()
+                if utama:
+                    user, pw = utama["id"], pw or utama.get("password", "")
+            if not user or not pw:
+                messagebox.showwarning("GB", "Pilih/isi akun utama dulu (ID + password).")
+                return None
+            ro = self._room_opts()
+            if ro is None:
+                return None
+            kills, minutes = ro
+            dummies = self._registered_dummies(exclude=user)
+            try:
+                gb_max = max(0, int(self.var_gb_max.get() or "0"))
+            except Exception:
+                gb_max = 0
+            if gb_max:
+                dummies = dummies[:gb_max]
+            if not dummies:
+                messagebox.showinfo(
+                    "GB", "Belum ada akun dummy terdaftar untuk jadi korban.\n"
+                          "Buat + daftar akun dummy dulu di tab 'Akun Dummy'.")
+                return None
+            main_kw = dict(kw)
+            main_kw.update(
+                user=user, password=pw, gb=True, gb_max=gb_max,
+                title="GB EXP", map=self.var_map.get(), mode=self.var_room_mode.get(),
+                kills=kills, time_min=minutes,
+                training_seconds=max(200.0, seconds),
+            )
+            return {"kind": "gb", "main": main_kw, "dummies": dummies}
+
         if mode == "ai":
             try:
                 ai = max(1, min(8, int(self.var_ai.get())))
-                kills = max(10, int(self.var_kills.get()))
-                minutes = max(1, int(self.var_minutes.get()))
             except Exception:
-                messagebox.showerror("Opsi", "Jumlah bot / kills / menit harus angka.")
+                messagebox.showerror("Opsi", "Jumlah bot harus angka.")
                 return None
+            ro = self._room_opts()
+            if ro is None:
+                return None
+            kills, minutes = ro
             kw.update(create=True, ai=ai, title="Bot GUI", map=self.var_map.get(),
                       mode=self.var_room_mode.get(), kills=kills, time_min=minutes)
         elif mode == "auto":
@@ -1027,13 +1106,13 @@ class App(tk.Tk):
             job["user"] = user
             job["password"] = pw
             jobs.append(job)
-        return jobs
+        return {"kind": "bot", "jobs": jobs}
 
     def on_run_bot(self):
         if self.bot_running:
             return
-        jobs = self._bot_jobs()
-        if not jobs:
+        spec = self._bot_jobs()
+        if not spec:
             return
         self.bot_running = True
         self.stop_event = threading.Event()
@@ -1047,30 +1126,50 @@ class App(tk.Tk):
         self.lbl_bot_phase.configure(text="Menyiapkan bot...")
         self.btn_run.configure(state="disabled")
         self.btn_stop.configure(state="normal")
-        mode = self.var_bot_mode.get()
-        self._append_log("SYS", "mulai bot: %d job, mode=%s" % (len(jobs), mode))
+        if spec["kind"] == "gb":
+            self._append_log("SYS", "mulai GB: utama %s + %d dummy (%s)" % (
+                spec["main"]["user"],
+                len(spec["dummies"]),
+                ", ".join(d["user"] for d in spec["dummies"])))
+        else:
+            self._append_log("SYS", "mulai bot: %d job, mode=%s" % (
+                len(spec["jobs"]), self.var_bot_mode.get()))
 
         def worker():
             codes = []
             try:
-                for idx, job in enumerate(jobs, 1):
-                    if self.stop_event.is_set():
-                        break
-                    if len(jobs) > 1:
-                        self._append_log("SYS", "=== akun %d/%d: %s ===" % (idx, len(jobs), job["user"]))
-                    args = botmod.make_args(**job)
+                if spec["kind"] == "gb":
+                    args = botmod.make_args(**spec["main"])
                     try:
-                        code = botmod.run_bot(args, logger=self.botsink,
-                                              stop_event=self.stop_event, on_stats=self.botstats)
+                        code = botmod.run_gb(args, dummies=spec["dummies"],
+                                             logger=self.botsink, stop_event=self.stop_event,
+                                             on_stats=self.botstats)
                     except Exception as exc:
-                        self._append_log("ERR", "bot error: %s" % exc)
+                        self.q.put(("log", "ERR", "GB error: %s" % exc))
                         code = 99
                     codes.append(code)
-                    if code not in (0,):
-                        self._append_log("ERR", "akun %s selesai dengan kode %s" % (job["user"], code))
-                    if self.stop_event.is_set():
-                        break
-                    time.sleep(0.5)
+                else:
+                    jobs = spec["jobs"]
+                    for idx, job in enumerate(jobs, 1):
+                        if self.stop_event.is_set():
+                            break
+                        if len(jobs) > 1:
+                            self.q.put(("log", "SYS", "=== akun %d/%d: %s ===" % (
+                                idx, len(jobs), job["user"])))
+                        args = botmod.make_args(**job)
+                        try:
+                            code = botmod.run_bot(args, logger=self.botsink,
+                                                  stop_event=self.stop_event, on_stats=self.botstats)
+                        except Exception as exc:
+                            self.q.put(("log", "ERR", "bot error: %s" % exc))
+                            code = 99
+                        codes.append(code)
+                        if code not in (0,):
+                            self.q.put(("log", "ERR", "akun %s selesai dengan kode %s" % (
+                                job["user"], code)))
+                        if self.stop_event.is_set():
+                            break
+                        time.sleep(0.5)
             finally:
                 self.q.put(("bot_done", codes))
 

@@ -152,6 +152,28 @@ class TestProtocolHelpers(unittest.TestCase):
         self.assertFalse(args.head)
         self.assertEqual(args.platform, "pc")
         self.assertIsNone(args.dmg)
+        self.assertFalse(args.gb)
+        self.assertEqual(args.gb_max, 0)
+
+    def test_gb_dummy_list(self):
+        from pbmobile import accounts, bot as botmod
+        with tempfile.TemporaryDirectory() as tmp:
+            store = accounts.AccountStore(os.path.join(tmp, "accounts.json"))
+            d1 = store.generate_dummy()
+            d2 = store.generate_dummy()
+            store.upsert(d1["id"], registered=True)
+            store.upsert(d2["id"], registered=True)
+            store.upsert("utama1", "pw", role=accounts.ROLE_UTAMA, registered=True)
+            store.upsert("belumdaftar", "pw", role=accounts.ROLE_DUMMY, registered=False)
+            args = botmod.make_args(user="utama1", gb=True)
+            lst = botmod._gb_dummy_list(args, store, "utama1", lambda *a: None)
+            self.assertEqual(sorted(x["user"] for x in lst), sorted([d1["id"], d2["id"]]))
+            args.gb_max = 1
+            self.assertEqual(len(botmod._gb_dummy_list(args, store, "utama1", lambda *a: None)), 1)
+            args.gb_max = 0
+            args.gb_dummies = "dmyx:pwx"
+            lst2 = botmod._gb_dummy_list(args, store, "utama1", lambda *a: None)
+            self.assertEqual(lst2, [{"user": "dmyx", "password": "pwx", "device": None, "fp": None}])
 
     def test_battle_client_url_modes(self):
         b1 = protocol.BattleClient("wss://sgd.pbmobile.app/b1", "KUNCI", "sid1", "tok1", "nick",

@@ -1,0 +1,24 @@
+name: live-gb
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  live-gb:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Pasang Playwright (captcha daftar dummy)
+        run: |
+          pip install playwright
+          playwright install --with-deps chromium
+      - name: Tes live mode GB (utama nembak dummy di 1 room)
+        env:
+          PB_TEST_USER: dmy376866
+          PB_TEST_PASS: rahasia3774
+        run: python tests/live_gb.py

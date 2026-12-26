@@ -177,6 +177,11 @@ Alurnya:
      `★ Semua akun dummy (batch)` untuk menjalankan semua dummy terdaftar
      satu per satu.
    - **Mode bot** (pilih salah satu):
+     - *GB (cari EXP)* — **room khusus akun kamu sendiri**: akun utama bikin
+       room terkunci (sandi acak 4 karakter) lalu semua akun dummy terdaftar
+       masuk ke room itu sebagai korban; akun utama yang menembak, dummy diam
+       lalu respawn otomatis. Tidak ada pemain random yang ikut. Bisa dibatasi
+       jumlah dummy (`Maks dummy GB`) dan diatur kills/menit room.
      - *Room AI* — bot bikin room sendiri lalu main lawan N bot (tanpa nunggu
        pemain lain; paling gampang, langsung jalan).
      - *Room publik* — otomatis masuk room yang sedang menunggu.
@@ -184,10 +189,10 @@ Alurnya:
      - *Latihan akun baru* — partida 3 menit vs bot untuk membuka gerbang akun
        baru (setelah selesai `tr_st` jadi 0).
    - **Opsi**: jumlah bot lawan, lama bot (detik), map, mode main (dm/bomb),
-     kills, menit match, damage (kosong = otomatis dari senjata akun), jeda hit,
-     jarak maksimal, sisipkan headshot, dan nick (untuk akun baru).
-   - Tombol **▶ Jalankan Bot** / **■ Stop** + preset cepat (`⚡ AI 4 bot 60s`,
-     `🌐 Room publik 60s`, `🎓 Latihan 3 menit`).
+     kills, menit match, maks dummy GB, damage (kosong = otomatis dari senjata
+     akun), jeda hit, jarak maksimal, sisipkan headshot, dan nick (akun baru).
+   - Tombol **▶ Jalankan Bot** / **■ Stop** + preset cepat (`💰 GB cari EXP`,
+     `⚡ AI 4 bot 60s`, `🌐 Publik 60s`, `🎓 Latihan 3m`).
    - Panel **Status bot**: progress bar countdown, jumlah Hit / Kill / bot host
      yang di-update live.
    - **Log interaktif**: berwarna per jenis pesan (kirim/terima protokol, hit,
@@ -280,6 +285,16 @@ Opsi penting: `--dmg 26` (default: damage senjata akun), `--delay 0.08`,
 bisa mulai sendiri), `--room <id>`, `--map Downtown`, `--mode dm|bomb`,
 `--kills 20`, `--time-min 10`, `--nick <nama>` (akun baru),
 `--training-seconds 200`, `--skip-training`.
+
+Mode **GB** (akun utama nembak akun dummy di 1 room terkunci, tanpa orang
+random; dummy diambil dari akun dummy terdaftar di `accounts.json`):
+
+```bash
+python -m pbmobile.bot --gb --user akun_utama --pass rahasia --seconds 300 \
+    --map Downtown --kills 100 --time-min 15
+# atau tentukan dummy manual: --gb-dummies "dummy1:pass1,dummy2:pass2" --gb-max 2
+```
+
 Daftar akun baru dari CLI: `--register --email x@mailinator.com --ts <token>`.
 
 Node 22+ (tanpa npm install):

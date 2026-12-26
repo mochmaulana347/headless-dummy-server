@@ -247,6 +247,9 @@ class PMClient:
         elif t == "room":
             if msg.get("room"):
                 self.room = msg["room"]
+        elif t == "acct":
+            if msg.get("acct"):
+                self.acct = msg["acct"]
         elif t == "start":
             if msg.get("room"):
                 self.room = msg["room"]
