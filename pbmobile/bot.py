@@ -523,6 +523,12 @@ def run_match(battle, my_id, weapon, dmg, args, seconds,
     next_report = 0.0
     loaded_sent = 0
     go_seen = False
+    # kabari server aset siap sebelum menembak (seperti client web)
+    try:
+        battle.send_loaded()
+        loaded_sent = 1
+    except Exception:
+        pass
     shots = 0
     kills = 0
     deaths = 0
@@ -1044,6 +1050,11 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
             except Exception as exc:
                 emit("BOT", "battle %s gagal: %s" % (cred["user"], exc))
                 continue
+            # kabari server aset sudah siap SEBELUM menembak (seperti client web)
+            try:
+                tb.send_loaded()
+            except Exception:
+                pass
             battles[cred["user"]] = tb
         if main_login not in battles:
             emit("BOT", "koneksi battle akun utama gagal")
@@ -1087,11 +1098,11 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
             battle_end = time.time() + (float(g["ends"]) - now_srv)
         end = t0 + args.seconds
         next_state = 0.0
-        next_hit = 0.0
+        next_hit = t0 + 0.5
         next_loaded = t0 + 1.0
         next_inp = t0 + 60.0
         next_report = t0 + 0.3
-        loaded_sent = {u: 0 for u in battles}
+        loaded_sent = {u: 1 for u in battles}
         alive = {did: True for did in dummy_ids.values()}
         hp_map = {did: 100.0 for did in dummy_ids.values()}
         dead_since = {}
@@ -1216,11 +1227,14 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                             report(True, phase="match", account=main_login)
                             if store.find(main_login) is not None:
                                 store.save_profile(main_login, acct_now)
-            # kirim loaded (beberapa kali) ke semua akun
-            if now >= next_loaded:
+            # kirim loaded ulang sekali kalau belum ada go (jaga-jaga paket hilang)
+            if not go_seen and now >= next_loaded:
                 for uname, tb in battles.items():
-                    if loaded_sent.get(uname, 0) < 3:
-                        tb.send_loaded()
+                    if loaded_sent.get(uname, 0) < 2:
+                        try:
+                            tb.send_loaded()
+                        except Exception:
+                            pass
                         loaded_sent[uname] = loaded_sent.get(uname, 0) + 1
                 next_loaded = now + 2.5
             # posisi rutin: dummy bergerak pelan di sekitar titik awal, yang mati berhenti kirim
