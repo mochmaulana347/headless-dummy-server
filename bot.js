@@ -1,96 +1,602 @@
-// Client headless: TIDAK ada interface, TIDAK ada gambar, TIDAK ada browser.
-// Isinya cuma kirim dan terima paket JSON lewat socket.
-// Inilah bentuk dasar semua bot GB: program kecil yang pura-pura jadi client.
-const net = require("net");
+// Bot headless PBMobile untuk server pbmobile.ch (Node 22+, tanpa npm install).
+//
+// Semua yang dikirim cuma paket JSON + frame biner "st" ke WebSocket server:
+//   Lobby  : wss://pbmobile.ch/ws
+//   Battle : wss://<edge>/b<N>?k=<kunci>   (dari pesan {t:'start', battle:{u,k}})
+//
+// Cara pakai:
+//   node bot.js <ID> <PASSWORD> [--room auto|<id>] [--create] [--seconds 30]
+//                [--dmg 26] [--delay 0.08] [--head]
+//   node bot.js <ID> <PASSWORD> --register --email <email> --ts <token-turnstile>
+//
+// Contoh:
+//   node bot.js akun_utama rahasia --room auto --seconds 30
+//   node bot.js dmy123456 rahasia --create --seconds 60
 
-const PORT = 8788;
-const MATCHES = 3;
+'use strict';
+const crypto = require('node:crypto');
 
-class HeadlessClient {
-  constructor(name) {
-    this.name = name;
-    this.waiters = new Map(); // type -> [resolve]
-    this.buffer = "";
-  }
+const LOBBY_URL = process.env.PB_URL || 'wss://pbmobile.ch/ws';
+const BUILD_LOBBY = '34b79e0741';   // dari net.js pbmobile.ch
+const BUILD_BATTLE = '0bb650b163';  // dari bundle.js pbmobile.ch
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const log = (tag, text) => console.log(`[${tag}] ${text}`);
 
-  connect() {
-    return new Promise((resolve) => {
-      this.socket = net.createConnection(PORT, "127.0.0.1", resolve);
-      this.socket.on("data", (chunk) => {
-        this.buffer += chunk.toString();
-        let idx;
-        while ((idx = this.buffer.indexOf("\n")) >= 0) {
-          const line = this.buffer.slice(0, idx).trim();
-          this.buffer = this.buffer.slice(idx + 1);
-          if (!line) continue;
-          const msg = JSON.parse(line);
-          console.log(`[${this.name}] terima paket: ${line}`);
-          const list = this.waiters.get(msg.type) || [];
-          this.waiters.delete(msg.type);
-          for (const fn of list) fn(msg);
-        }
+// ---------------- frame biner "st" (posisi pemain) ----------------
+function encodeSt(ts, ents) {
+  ents = ents.slice(0, 40);
+  const list = ents.map((e) => {
+    const idb = Buffer.from(String(e.id)).subarray(0, 40);
+    let wbuf = null;
+    if (typeof e.w !== 'number') {
+      wbuf = Buffer.from(String(e.w == null ? '' : e.w)).subarray(0, 255);
+    }
+    return { idb, wbuf };
+  });
+  let size = 10;
+  for (const it of list) size += 1 + it.idb.length + 23 + (it.wbuf ? 2 + it.wbuf.length : 5);
+  const buf = Buffer.alloc(size);
+  let o = 0;
+  buf.writeUInt8(1, o); o += 1;
+  buf.writeDoubleLE(+ts || 0, o); o += 8;
+  buf.writeUInt8(list.length, o); o += 1;
+  const clamp = (v) => Math.max(-127, Math.min(127, Math.round(100 * (+v || 0))));
+  ents.forEach((e, i) => {
+    const { idb, wbuf } = list[i];
+    buf.writeUInt8(idb.length, o); o += 1;
+    idb.copy(buf, o); o += idb.length;
+    const p = e.p || [0, 0, 0];
+    for (const v of [p[0], p[1], p[2], e.y, e.pi]) {
+      buf.writeFloatLE(+v || 0, o); o += 4;
+    }
+    const flags = (e.c ? 1 : 0) | ((e.g === 0 ? 0 : 1) << 1) | ((e.r ? 1 : 0) << 2);
+    buf.writeUInt8(flags, o); o += 1;
+    const mv = e.mv || [0, 0];
+    buf.writeInt8(clamp(mv[0]), o); o += 1;
+    buf.writeInt8(clamp(mv[1]), o); o += 1;
+    if (wbuf) {
+      buf.writeUInt8(0, o); o += 1;
+      buf.writeUInt8(wbuf.length, o); o += 1;
+      wbuf.copy(buf, o); o += wbuf.length;
+    } else {
+      buf.writeUInt8(1, o); o += 1;
+      buf.writeUInt32LE((+e.w) >>> 0, o); o += 4;
+    }
+  });
+  return buf;
+}
+
+function decodeSt(data) {
+  const buf = Buffer.from(data);
+  const out = [];
+  const readRec = (pos) => {
+    const idLen = buf.readUInt8(pos + 1);
+    const from = buf.subarray(pos + 2, pos + 2 + idLen).toString('utf8');
+    let n = pos + 2 + idLen;
+    const ts = buf.readDoubleLE(n); n += 8;
+    const count = buf.readUInt8(n); n += 1;
+    const ents = [];
+    for (let i = 0; i < count; i++) {
+      const ln = buf.readUInt8(n); n += 1;
+      const id = buf.subarray(n, n + ln).toString('utf8'); n += ln;
+      const p = [buf.readFloatLE(n), buf.readFloatLE(n + 4), buf.readFloatLE(n + 8)]; n += 12;
+      const y = buf.readFloatLE(n); n += 4;
+      const pi = buf.readFloatLE(n); n += 4;
+      const flags = buf.readUInt8(n); n += 1;
+      const mv0 = buf.readInt8(n); n += 1;
+      const mv1 = buf.readInt8(n); n += 1;
+      const kind = buf.readUInt8(n); n += 1;
+      let w;
+      if (kind === 0) {
+        const wl = buf.readUInt8(n); n += 1;
+        w = buf.subarray(n, n + wl).toString('utf8'); n += wl;
+      } else {
+        w = buf.readUInt32LE(n); n += 4;
+      }
+      ents.push({
+        id, p, y, pi,
+        c: flags & 1, g: (flags >> 1) & 1, r: (flags >> 2) & 1,
+        mv: [mv0 / 100, mv1 / 100], w,
       });
+    }
+    return [{ t: 'st', ts, from, ents }, n];
+  };
+  if (!buf.length) return out;
+  const ver = buf.readUInt8(0);
+  if (ver === 1) {
+    out.push(readRec(0)[0]);
+  } else if (ver === 2) {
+    const count = buf.readUInt16LE(1);
+    let n = 3;
+    for (let i = 0; i < count; i++) {
+      const ln = buf.readUInt16LE(n); n += 2;
+      const rec = readRec(n)[0];
+      out.push(rec);
+      n += ln;
+    }
+  }
+  return out;
+}
+
+// ---------------- client WebSocket ----------------
+class PMClient {
+  constructor(opts = {}) {
+    this.log = opts.log || log;
+    this.device = opts.device || crypto.randomUUID();
+    this.fp = opts.fp || makeFp();
+    this.platform = opts.platform || 'pc';
+    this.build = BUILD_LOBBY;
+    this.ws = null;
+    this.sid = null;
+    this.tok = null;
+    this.acct = null;
+    this.room = null;
+    this.messages = [];
+    this.states = new Map();
+    this.stateTime = new Map();
+    this.binary = true;
+  }
+
+  connect(url, timeout = 20000) {
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(url);
+      ws.binaryType = 'arraybuffer';
+      this.ws = ws;
+      let opened = false;
+      const timer = setTimeout(() => {
+        if (!opened) { try { ws.close(); } catch (e) {} reject(new Error('timeout connect ' + url)); }
+      }, timeout);
+      ws.onopen = () => { opened = true; clearTimeout(timer); resolve(); };
+      ws.onerror = () => { if (!opened) { clearTimeout(timer); reject(new Error('gagal connect ' + url)); } };
+      ws.onclose = () => { this.log('!', 'koneksi tertutup'); };
+      ws.onmessage = (ev) => {
+        const data = ev.data;
+        if (typeof data === 'string') this._onText(data);
+        else this._onBinary(data);
+      };
     });
   }
 
-  send(msg) {
-    console.log(`[${this.name}] kirim paket:  ${JSON.stringify(msg)}`);
-    this.socket.write(JSON.stringify(msg) + "\n");
+  _sendJson(obj) {
+    const text = JSON.stringify(obj);
+    this.log('->', text.slice(0, 260));
+    this.ws.send(text);
   }
 
-  waitFor(type) {
-    return new Promise((resolve) => {
-      const list = this.waiters.get(type) || [];
-      list.push(resolve);
-      this.waiters.set(type, list);
+  _onText(text) {
+    let msg;
+    try { msg = JSON.parse(text); } catch (e) { return; }
+    const t = msg.t;
+    if (t === 'pg') {
+      try { this.ws.send('{"t":"po","s":' + JSON.stringify(msg.s) + '}'); } catch (e) {}
+      return;
+    }
+    if (t === 'welcome') {
+      if (msg.sid) this.sid = msg.sid;
+      if (msg.tok) this.tok = msg.tok;
+      if (msg.bin !== undefined) this.binary = !!msg.bin;
+      if (msg.acct) this.acct = msg.acct;
+      if (msg.room) this.room = msg.room;
+    } else if (t === 'room' || t === 'start') {
+      if (msg.room) this.room = msg.room;
+    }
+    this.log('<-', text.slice(0, 260));
+    this.messages.push(msg);
+    if (this.messages.length > 400) {
+      this.messages = this.messages.filter((m) => m.t !== 'st').slice(-200);
+    }
+  }
+
+  _onBinary(data) {
+    let recs = [];
+    try { recs = decodeSt(data); } catch (e) { return; }
+    const now = Date.now();
+    for (const rec of recs) {
+      for (const e of rec.ents) {
+        this.states.set(String(e.id), e);
+        this.stateTime.set(String(e.id), now);
+      }
+      this.messages.push(rec);
+    }
+    if (this.messages.length > 400) {
+      this.messages = this.messages.filter((m) => m.t !== 'st').slice(-200);
+    }
+  }
+
+  poll() {
+    const out = this.messages.filter((m) => m.t !== 'st');
+    this.messages = this.messages.filter((m) => m.t === 'st');
+    return out;
+  }
+
+  take(types, timeout = 15000) {
+    if (typeof types === 'string') types = [types];
+    const end = Date.now() + timeout;
+    return (async () => {
+      while (Date.now() < end) {
+        for (let i = 0; i < this.messages.length; i++) {
+          if (types.includes(this.messages[i].t)) return this.messages.splice(i, 1)[0];
+        }
+        await sleep(60);
+      }
+      return null;
+    })();
+  }
+
+  drain() { this.messages = []; }
+
+  hello(t, extra) {
+    const msg = Object.assign({
+      t, sid: null, tok: null, nick: null,
+      plat: this.platform, cross: false,
+      dev: this.device, fp: this.fp,
+      sts: 1, bin: 1, bv: this.build,
+    }, extra || {});
+    for (const k of Object.keys(msg)) if (msg[k] === undefined) delete msg[k];
+    this._sendJson(msg);
+    return msg;
+  }
+
+  async login(login, pw) {
+    this.build = BUILD_LOBBY;
+    this.hello('hello', { nick: login, login, pw, register: false });
+    return this._awaitAuth();
+  }
+
+  async register(login, pw, email, ts = '') {
+    this.build = BUILD_LOBBY;
+    this.hello('hello', { nick: login, login, pw, register: true, email, ts, src: 'direto' });
+    return this._awaitAuth();
+  }
+
+  async _awaitAuth(timeout = 20000) {
+    const m = await this.take(['welcome', 'authfail'], timeout);
+    if (!m) throw new Error('server tidak membalas (timeout)');
+    if (m.t === 'authfail') {
+      const err = new Error(m.text || 'ditolak server');
+      err.needCaptcha = !!m.ts;
+      throw err;
+    }
+    return m;
+  }
+
+  async requestRooms(timeout = 10000) {
+    this.drain();
+    this._sendJson({ t: 'rooms' });
+    const m = await this.take(['rooms', 'error'], timeout);
+    if (!m) return [];
+    if (m.t === 'error') throw new Error(m.text || 'gagal ambil daftar room');
+    return m.list || [];
+  }
+
+  async createRoom(opts = {}) {
+    this.drain();
+    const room = {
+      title: opts.title || 'Dummy Bot Room',
+      pw: opts.pw || '',
+      mode: opts.mode || 'dm',
+      kills: opts.kills || 20,
+      time: opts.time || 10,
+      map: opts.map || 'Downtown',
+      random: false,
+      lock: { p: true, s: true, m: true, t: true, rpg: false },
+      obs: { tp: false, fc: false, en: false, hp: false },
+      joinBlock: false, balance: 1, ai: 0, sp: '',
+    };
+    this._sendJson({ t: 'create', room });
+    const m = await this.take(['room', 'error'], 10000);
+    if (!m) throw new Error('tidak ada balasan saat buat room');
+    if (m.t === 'error') throw new Error(m.text || 'gagal buat room');
+    this.room = m.room || this.room;
+    return this.room;
+  }
+
+  async joinRoom(id, pw, timeout = 10000) {
+    this.drain();
+    const msg = { t: 'join', id: typeof id === 'string' && /^\d+$/.test(id) ? Number(id) : id };
+    if (pw) msg.pw = pw;
+    this._sendJson(msg);
+    const m = await this.take(['room', 'error'], timeout);
+    if (!m) throw new Error('tidak ada balasan saat masuk room');
+    if (m.t === 'error') throw new Error(m.text || 'gagal masuk room');
+    this.room = m.room || this.room;
+    return this.room;
+  }
+
+  setReady(ready = true) { this._sendJson({ t: 'set', ready }); }
+  startMatch() { this._sendJson({ t: 'start' }); }
+  leaveRoom() { this._sendJson({ t: 'leave' }); }
+
+  async waitStart(timeout = 180000) {
+    const end = Date.now() + timeout;
+    while (Date.now() < end) {
+      const m = await this.take(['start', 'battle'], Math.max(200, end - Date.now()));
+      if (!m) break;
+      const b = m.battle || {};
+      if (b.u && b.k) return { u: b.u, k: b.k, room: m.room || this.room };
+    }
+    throw new Error('match tidak mulai (tidak ada battle.u/battle.k dari server)');
+  }
+
+  close() { try { this.ws && this.ws.close(); } catch (e) {} }
+}
+
+class BattleClient extends PMClient {
+  constructor(opts) {
+    super(opts);
+    const sep = opts.url.includes('?') ? '&' : '?';
+    this.url = opts.url + sep + 'k=' + encodeURIComponent(opts.key);
+    this.key = opts.key;
+    this.sid = opts.sid;
+    this.tok = opts.tok;
+    this.nick = opts.nick;
+    this.build = BUILD_BATTLE;
+    this.pos = [0, 0, 0];
+    this.yaw = 0;
+    this.pitch = 0;
+    this.weapon = 0;
+    this.dead = false;
+  }
+
+  async connectBattle(timeout = 20000) {
+    await this.connect(this.url, timeout);
+    this.hello(this.sid && this.tok ? 'resume' : 'hello', {
+      sid: this.sid, tok: this.tok, nick: this.nick, bk: this.key,
+    });
+    const m = await this.take(['welcome', 'authfail'], timeout);
+    if (!m) throw new Error('battle tidak membalas (timeout)');
+    if (m.t === 'authfail') throw new Error(m.text || 'battle ditolak server');
+    this._sendJson({ t: 'loaded' });
+    return m;
+  }
+
+  sendState() {
+    const ent = {
+      id: this.sid || '',
+      p: this.pos.map((v) => Math.round(v * 100) / 100),
+      y: Math.round(this.yaw * 1000) / 1000,
+      pi: Math.round(this.pitch * 1000) / 1000,
+      c: 0, g: 1, mv: [0, 0], r: 0, w: this.weapon,
+    };
+    const ts = Date.now();
+    if (this.binary) this.ws.send(encodeSt(ts, [ent]));
+    else this._sendJson({ t: 'st', ts, ents: [ent] });
+  }
+
+  hit(target, dmg, head, helm, weapon) {
+    this._sendJson({
+      t: 'hit', target, from: this.sid,
+      dmg: Math.round(dmg * 10) / 10, head: !!head, helm: helm ? 1 : 0,
+      w: Number(weapon || this.weapon) || 0, pt: 0,
     });
   }
 
-  async call(msg, replyType) {
-    const waiting = this.waitFor(replyType);
-    this.send(msg);
-    return waiting;
-  }
+  spawnme() { this._sendJson({ t: 'spawnme' }); }
+  arm(on = true) { this._sendJson({ t: 'arm', id: this.sid, on: !!on }); }
+  disarm(on = true) { this._sendJson({ t: 'disarm', id: this.sid, on: !!on }); }
+  kcskip() { this._sendJson({ t: 'kcskip' }); }
+  ingame() { this._sendJson({ t: 'ingame' }); }
+  leavegame() { this._sendJson({ t: 'leavegame' }); }
+  inp(tc = 3, kb = 8, ms = 25) { this._sendJson({ t: 'inp', tc, kb, ms }); }
+}
 
-  close() { this.socket.end(); }
+function makeFp() {
+  const hex = crypto.randomBytes(4).toString('hex');
+  return hex + '.' + (60 + Math.floor(Math.random() * 50));
+}
+
+function weaponItem(acct) {
+  if (!acct || typeof acct !== 'object') return 0;
+  const equip = acct.equip || {};
+  for (const key of ['1', 1]) {
+    const v = equip[key];
+    if (typeof v === 'number') return v;
+    if (typeof v === 'string' && /^\d+$/.test(v)) return Number(v);
+  }
+  return 0;
+}
+
+function dist(a, b) {
+  return Math.hypot((a[0] || 0) - (b[0] || 0), (a[1] || 0) - (b[1] || 0), (a[2] || 0) - (b[2] || 0));
+}
+
+function pickRoom(rooms) {
+  let best = null;
+  let bestPlayers = 99;
+  for (const r of rooms || []) {
+    if (!r || r.pw || r.closed) continue;
+    const players = Number(r.players || 0);
+    if (players >= 15) continue;
+    if (players < bestPlayers) { bestPlayers = players; best = r; }
+  }
+  return best;
+}
+
+function pickTarget(battle, maxDist = 80) {
+  const me = battle.states.get(String(battle.sid));
+  const pos = me ? me.p : battle.pos;
+  const now = Date.now();
+  let best = null;
+  let bestD = Infinity;
+  for (const [id, ent] of battle.states.entries()) {
+    if (id === String(battle.sid)) continue;
+    if (now - (battle.stateTime.get(id) || 0) > 3000) continue;
+    const d = dist(pos, ent.p);
+    if (d < bestD && d <= maxDist) { bestD = d; best = ent; }
+  }
+  return best;
+}
+
+function parseArgs(argv) {
+  const out = { positional: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--create') out.create = true;
+    else if (a === '--register') out.register = true;
+    else if (a === '--head') out.head = true;
+    else if (a.startsWith('--')) {
+      const key = a.slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+      out[key] = argv[++i];
+    } else out.positional.push(a);
+  }
+  return out;
 }
 
 async function main() {
-  // Dua akun: satu akun utama, satu dummy lawan. Keduanya program.
-  const utama = new HeadlessClient("UTAMA");
-  const dummy = new HeadlessClient("DUMMY");
-  await utama.connect();
-  await dummy.connect();
+  const args = parseArgs(process.argv.slice(2));
+  const user = args.positional[0] || process.env.PB_USER;
+  const pass = args.positional[1] || process.env.PB_PASS;
+  if (!user || !pass) {
+    console.log('Cara pakai: node bot.js <ID> <PASSWORD> [--room auto|<id>] [--create] [--seconds 30] [--dmg 26] [--delay 0.08]');
+    console.log('            node bot.js <ID> <PASSWORD> --register --email <email> --ts <token-turnstile>');
+    process.exit(1);
+  }
+  const seconds = Number(args.seconds || 30);
+  const dmg = Number(args.dmg || 26);
+  const delay = Number(args.delay || 0.08);
+  const stateInterval = Number(args.stateInterval || 0.05);
+  const maxRange = Number(args.range || 80);
 
-  await utama.call({ type: "hello", version: "1.0" }, "welcome");
-  await dummy.call({ type: "hello", version: "1.0" }, "welcome");
-  await utama.call({ type: "login", username: "akun_utama" }, "login_ok");
-  await dummy.call({ type: "login", username: "akun_dummy" }, "login_ok");
+  const client = new PMClient({ platform: args.platform || 'pc', device: args.device, fp: args.fp });
+  log('BOT', 'connect lobby ' + LOBBY_URL);
+  await client.connect(LOBBY_URL);
+  try {
+    if (args.register) {
+      if (!args.email) throw new Error('--register butuh --email (dan --ts token Turnstile)');
+      await client.register(user, pass, args.email, args.ts || '');
+    } else {
+      await client.login(user, pass);
+    }
+  } catch (err) {
+    log('BOT', 'auth gagal: ' + err.message + (err.needCaptcha ? ' (butuh captcha Turnstile)' : ''));
+    client.close();
+    process.exit(3);
+  }
+  const acct = client.acct || {};
+  const weapon = weaponItem(acct) || Number(args.weapon || 103004);
+  log('BOT', `login OK sebagai ${acct.name || acct.login || user} | gold=${acct.gold} cash=${acct.cash} | senjata=${weapon}`);
 
-  for (let i = 1; i <= MATCHES; i++) {
-    console.log(`\n===== MATCH ${i} dari ${MATCHES} =====`);
-    const room = await utama.call({ type: "create_room", mode: "bomb" }, "room_created");
-    await dummy.call({ type: "join_room", roomId: room.roomId }, "room_joined");
-
-    const startUtama = utama.waitFor("match_start");
-    const startDummy = dummy.waitFor("match_start");
-    utama.send({ type: "ready" });
-    dummy.send({ type: "ready" });
-    await Promise.all([startUtama, startDummy]);
-    console.log("[BOT] match mulai, tanpa satu pun gambar digambar");
-
-    // Dummy diam saja. Akun utama lapor tanam bom dan hit.
-    await utama.call({ type: "plant_bomb" }, "bomb_planted");
-    await utama.call({ type: "hit", target: "akun_dummy", damage: 100 }, "hit_ok");
-
-    const result = await utama.call({ type: "match_end" }, "result");
-    console.log(`[BOT] match ${i} selesai: EXP total ${result.totalExp}, level ${result.level}`);
+  // ---- pilih / buat room ----
+  let room;
+  if (args.create) {
+    room = await client.createRoom({ map: args.map || 'Downtown', mode: args.mode || 'dm', kills: Number(args.kills || 20), time: Number(args.time || 10) });
+    log('BOT', `room dibuat: ${room.id} (${room.title})`);
+  } else {
+    const rooms = await client.requestRooms();
+    log('BOT', `room tersedia: ${rooms.length}`);
+    let target = null;
+    if (args.room && args.room !== 'auto') {
+      target = rooms.find((r) => String(r.id) === String(args.room)) || { id: /^\d+$/.test(String(args.room)) ? Number(args.room) : args.room };
+    } else {
+      target = pickRoom(rooms);
+    }
+    if (!target) {
+      log('BOT', 'tidak ada room yang cocok; coba --create atau --room <id>');
+      client.close();
+      process.exit(4);
+    }
+    room = await client.joinRoom(target.id);
+    log('BOT', 'masuk room ' + target.id);
   }
 
-  console.log("\n[BOT] selesai. Semua itu terjadi tanpa browser, tanpa interface, tanpa gambar.");
-  utama.close();
-  dummy.close();
+  if (room && String(room.host) === String(client.sid)) {
+    log('BOT', "kita host. Tunggu pemain lain lalu kirim {t:'start'}...");
+    const deadline = Date.now() + Number(args.waitPlayers || 15) * 1000;
+    while (Date.now() < deadline) {
+      for (const ev of client.poll()) {
+        if (ev.t === 'room') room = ev.room || room;
+        if (ev.t === 'error') log('BOT', 'error: ' + ev.text);
+      }
+      if (((room && room.members) || []).length >= Number(args.minPlayers || 2)) break;
+      await sleep(300);
+    }
+    if (((room && room.members) || []).length >= Number(args.minPlayers || 2)) {
+      client.startMatch();
+      log('BOT', 'start dikirim');
+    } else {
+      log('BOT', 'belum ada pemain lain; menunggu host / start...');
+    }
+  }
+
+  log('BOT', 'menunggu match mulai...');
+  let battleInfo;
+  try {
+    battleInfo = await client.waitStart(Number(args.waitStart || 180) * 1000);
+  } catch (err) {
+    log('BOT', err.message);
+    client.close();
+    process.exit(5);
+  }
+  log('BOT', 'match mulai! battle=' + battleInfo.u);
+
+  const battle = new BattleClient({
+    url: battleInfo.u, key: battleInfo.k, sid: client.sid, tok: client.tok, nick: user,
+    device: client.device, fp: client.fp, platform: args.platform || 'pc',
+  });
+  await battle.connectBattle();
+  battle.weapon = weapon;
+  const myId = String(battle.sid);
+  log('BOT', `battle tersambung. Nembak mulai (dmg=${dmg}, delay=${delay}s, ${seconds}s)`);
+
+  const t0 = Date.now();
+  const endTime = t0 + seconds * 1000;
+  let nextState = 0;
+  let nextShot = 0;
+  let nextInp = t0 + 60000;
+  let nextSpawn = 0;
+  let shots = 0;
+  let kills = 0;
+
+  while (Date.now() < endTime) {
+    const now = Date.now();
+    for (const ev of battle.poll()) {
+      if (ev.t === 'error') log('BOT', 'error: ' + ev.text);
+      else if (ev.t === 'spawn') {
+        if (String(ev.id) === myId) { battle.dead = false; log('BOT', 'respawn'); }
+      } else if (ev.t === 'kill') {
+        if (String(ev.victim) === myId) { battle.dead = true; log('BOT', 'mati'); }
+        if (String(ev.killer) === myId) { kills += 1; log('BOT', `kill! total=${kills}`); }
+      } else if (ev.t === 'end') {
+        log('BOT', 'match selesai (pesan end)');
+      } else if (ev.t === 'go') {
+        log('BOT', 'GO!');
+      }
+    }
+
+    if (now >= nextState && !battle.dead) {
+      battle.sendState();
+      nextState = now + stateInterval * 1000;
+    }
+    if (battle.dead && now >= nextSpawn) {
+      battle.spawnme();
+      nextSpawn = now + 4000;
+    }
+    if (!battle.dead && now >= nextShot) {
+      const target = pickTarget(battle, maxRange);
+      if (target) {
+        const head = !!args.head && shots % 3 === 0;
+        battle.hit(target.id, head ? dmg * 2.5 : dmg, head, false, weapon);
+        shots += 1;
+        nextShot = now + delay * 1000;
+      } else {
+        nextShot = now + 200;
+      }
+    }
+    if (now >= nextInp) {
+      battle.inp(3, 8, 25);
+      nextInp = now + 60000;
+    }
+    await sleep(10);
+  }
+
+  log('BOT', `selesai: ${shots} paket hit terkirim, ~${kills} kill`);
+  try { battle.leavegame(); } catch (e) {}
+  battle.close();
+  client.close();
   process.exit(0);
 }
 
-main();
+main().catch((err) => {
+  console.error('[BOT] gagal:', err.message);
+  process.exit(1);
+});

@@ -1,0 +1,107 @@
+"""Self-test tanpa jaringan: encode/decode st, akun, payload hello."""
+import os
+import struct
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from pbmobile import accounts, protocol  # noqa: E402
+
+
+class TestStCodec(unittest.TestCase):
+    def test_roundtrip_numeric_weapon(self):
+        ents = [
+            {"id": "abc123", "p": [1.25, 2.5, -3.75], "y": 0.5, "pi": -0.25,
+             "c": 1, "g": 1, "r": 0, "mv": [0.5, -0.25], "w": 103004},
+            {"id": "42", "p": [0, 0, 0], "y": 0, "pi": 0,
+             "c": 0, "g": 0, "r": 1, "mv": [0, 0], "w": 103119},
+        ]
+        raw = protocol.encode_st(1700000000000, ents)
+        self.assertEqual(raw[0], 1)
+        recs = protocol.decode_st(raw)
+        self.assertEqual(len(recs), 1)
+        rec = recs[0]
+        self.assertEqual(rec["ts"], 1700000000000)
+        self.assertEqual(len(rec["ents"]), 2)
+        a, b = rec["ents"]
+        self.assertEqual(a["id"], "abc123")
+        self.assertEqual(a["w"], 103004)
+        self.assertEqual(a["c"], 1)
+        self.assertEqual(a["g"], 1)
+        self.assertAlmostEqual(a["mv"][0], 0.5, places=2)
+        self.assertAlmostEqual(a["p"][2], -3.75, places=2)
+        self.assertEqual(b["id"], "42")
+        self.assertEqual(b["r"], 1)
+        self.assertEqual(b["g"], 0)
+
+    def test_roundtrip_string_weapon(self):
+        raw = protocol.encode_st(5, [{"id": "x", "p": [1, 2, 3], "w": "k2"}])
+        rec = protocol.decode_st(raw)[0]
+        self.assertEqual(rec["ents"][0]["w"], "k2")
+
+    def test_batch_v2(self):
+        rec1 = protocol.encode_st(10, [{"id": "a", "p": [1, 1, 1], "w": 1}])
+        rec2 = protocol.encode_st(20, [{"id": "b", "p": [2, 2, 2], "w": 2}])
+        batch = (bytes([2]) + struct.pack("<H", 2)
+                 + struct.pack("<H", len(rec1)) + rec1
+                 + struct.pack("<H", len(rec2)) + rec2)
+        recs = protocol.decode_st(batch)
+        self.assertEqual([r["ts"] for r in recs], [10, 20])
+        self.assertEqual(recs[1]["ents"][0]["id"], "b")
+
+    def test_garbage_does_not_raise(self):
+        self.assertEqual(protocol.decode_st(b"\x01\x02"), [])
+        self.assertEqual(protocol.decode_st(b""), [])
+
+
+class TestAccounts(unittest.TestCase):
+    def test_dummy_roles_and_email(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "accounts.json")
+            store = accounts.AccountStore(path)
+            a = store.generate_dummy()
+            self.assertRegex(a["id"], r"^dmy[0-9a-z]{6}$")
+            self.assertLessEqual(len(a["id"]), 16)
+            self.assertIn("@", a["email"])
+            self.assertFalse(a["registered"])
+            b = store.generate_dummy()
+            store.set_role(a["id"], accounts.ROLE_UTAMA)
+            store.set_role(b["id"], accounts.ROLE_UTAMA)
+            self.assertEqual(store.utama()["id"], b["id"])
+            self.assertEqual(store.find(a["id"])["role"], accounts.ROLE_DUMMY)
+            store.upsert(a["id"], registered=True, last_login="2026-01-01 00:00:00")
+            store2 = accounts.AccountStore(path)
+            self.assertTrue(store2.find(a["id"])["registered"])
+            self.assertEqual(len(store2.accounts), 2)
+
+
+class TestProtocolHelpers(unittest.TestCase):
+    def test_weapon_item_from_acct(self):
+        self.assertEqual(protocol.weapon_item({"equip": {"1": 103004}}), 103004)
+        self.assertEqual(protocol.weapon_item({"equip": {"1": "103119"}}), 103119)
+        self.assertEqual(protocol.weapon_item({}), 0)
+        self.assertEqual(protocol.weapon_item(None), 0)
+
+    def test_hello_shape(self):
+        c = protocol.PMClient(device="dev-1", fp="abcd.80", silent=True)
+        sent = []
+        c.ws = type("FakeWS", (), {"send_text": lambda self, t: sent.append(t)})()
+        c._hello("hello", nick="u1", login="u1", pw="pw", register=False)
+        import json
+        msg = json.loads(sent[0])
+        self.assertEqual(msg["t"], "hello")
+        self.assertEqual(msg["login"], "u1")
+        self.assertIs(msg["register"], False)
+        self.assertEqual(msg["dev"], "dev-1")
+        self.assertEqual(msg["bv"], protocol.BUILD_LOBBY)
+        self.assertEqual(msg["bin"], 1)
+
+    def test_fp_format(self):
+        fp = protocol.make_fp()
+        self.assertRegex(fp, r"^[0-9a-f]{8}\.\d+$")
+
+
+if __name__ == "__main__":
+    unittest.main()
