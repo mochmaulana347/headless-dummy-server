@@ -43,7 +43,7 @@ def main():
     spec = app._bot_jobs()
     job = spec["jobs"][0]
     assert job["create"] is False and job["room"] == "auto", job
-    # mode GB: akun utama + dummy terdaftar
+    # mode GB: akun utama + dummy terdaftar (default: kconf 50 kill, Construction, 5 mnt)
     app.store.upsert("dmykorban", "pwkorban", role="dummy", registered=True)
     app.refresh_accounts()
     app.preset_gb()
@@ -53,7 +53,16 @@ def main():
     assert spec["main"]["gb"] is True, spec["main"]
     assert spec["main"]["user"] == "dmy123", spec["main"]
     assert [d["user"] for d in spec["dummies"]] == ["dmykorban"], spec["dummies"]
-    assert spec["main"]["kills"] >= 50 and spec["main"]["time_min"] >= 10, spec["main"]
+    assert spec["main"]["mode"] == "kconf", spec["main"]
+    assert spec["main"]["map"] == "Construction", spec["main"]
+    assert spec["main"]["kills"] == 50 and spec["main"]["time_min"] == 5, spec["main"]
+    # ganti mode room -> default kills/menit/map ikut menyesuaikan
+    app.var_room_mode.set("bomb — Bomb")
+    app._on_room_mode_change()
+    app.update()
+    assert app.var_kills.get() == "5" and app.var_minutes.get() == "3", (
+        app.var_kills.get(), app.var_minutes.get())
+    assert app.var_map.get() == "Downtown", app.var_map.get()
     # log + warna + stats
     app._append_log("->", '{"t":"hello"}')
     app._append_log("<-", '{"t":"welcome"}')

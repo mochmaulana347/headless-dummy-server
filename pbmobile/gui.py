@@ -25,8 +25,45 @@ from .protocol import AuthError, PMClient, make_device, make_fp, weapon_damage, 
 
 SITE = "https://pbmobile.ch/"
 SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
-MAPS = ["Downtown", "Downtown2", "Luxville", "Nport", "Hospital", "BurningHall",
-        "Redrock", "Safehouse", "Villa", "Secretmansion", "Library"]
+
+# daftar map dari pb.js pbmobile.ch
+MAPS = [
+    "Downtown", "Downtown2", "BurningHall", "Luxville", "Crackdown", "Hospital",
+    "Helispot", "Sentrybase", "Uptown", "NPort", "NStation", "BlackPanther",
+    "Giran2", "Tutorial", "C_Sandstorm", "Kickpoint", "Outpost", "Breakdown",
+    "DSquad", "Metro", "RushHour", "StillRaid", "Provence", "MachuPichu",
+    "CargoPort", "TwoTowers", "SafeHouse", "Blowcity", "Stormtube", "SandStorm",
+    "Under23", "Junkyard", "Library", "TinyTown", "PumpkinHollow", "Construction",
+    "BreedingNest", "Wilderness", "Historic_Site", "DesertCamp", "D_BreakDown",
+    "D_Uptown", "DowntownNatal", "Villa", "SecretMansion", "BrokenAlley",
+    "WildWestExpress",
+]
+
+_T_G = [3, 5, 10, 15, 20, 25, 30]
+_T_R = [3, 5, 7]
+# mode room dari pb.js: id -> label + default kills/menit/map
+ROOM_MODES = {
+    "kconf": {"label": "Kill Confirmed", "wins": [30, 50, 65, 80], "win": 50, "times": _T_G, "time": 10, "def": "Construction"},
+    "dm": {"label": "Deathmatch", "wins": [60, 80, 100, 120, 140, 160], "win": 100, "times": _T_G, "time": 10, "def": "NPort"},
+    "bomb": {"label": "Bomb", "wins": [3, 5, 7, 9], "win": 5, "times": _T_R, "time": 3, "def": "Downtown"},
+    "natal": {"label": "Natal (event)", "wins": [50], "win": 50, "times": [10], "time": 10, "def": "DowntownNatal"},
+    "dom": {"label": "Dominasi", "wins": [100, 150, 200], "win": 100, "times": _T_G, "time": 10, "def": "Library"},
+    "ffa": {"label": "Free For All", "wins": [20, 30, 40, 50], "win": 30, "times": _T_G, "time": 10, "def": "NPort"},
+    "gungame": {"label": "Gun Game", "wins": [16], "win": 16, "times": _T_G, "time": 10, "def": "Crackdown"},
+    "zombie": {"label": "Infectado", "wins": [3, 5, 7, 9], "win": 5, "times": _T_R, "time": 3, "def": "Downtown"},
+    "elim": {"label": "Eliminate", "wins": [3, 5, 7, 9], "win": 5, "times": _T_R, "time": 3, "def": "NPort"},
+    "escape": {"label": "Escape", "wins": [100], "win": 100, "times": _T_R, "time": 3, "def": "BreedingNest"},
+    "destroy": {"label": "Destroy", "wins": [3, 5, 7, 9], "win": 3, "times": _T_R, "time": 3, "def": "Giran2"},
+    "defense": {"label": "Defense", "wins": [3, 5, 7, 9], "win": 3, "times": _T_R, "time": 3, "def": "BlackPanther"},
+    "cross": {"label": "Cross-Counter", "wins": [100], "win": 100, "times": _T_G, "time": 10, "def": "NPort"},
+    "extort": {"label": "Extortion", "wins": [3, 5, 7, 9], "win": 3, "times": _T_G, "time": 10, "def": "C_Sandstorm"},
+    "royale": {"label": "Battle Royale", "wins": [1], "win": 1, "times": [10, 15, 20], "time": 10, "def": "Wilderness"},
+}
+MODE_LABELS = ["%s — %s" % (mid, ROOM_MODES[mid]["label"]) for mid in ROOM_MODES]
+
+
+def mode_id(label):
+    return str(label or "dm").split(" — ")[0].split(" ")[0].strip()
 
 # warna tema gelap
 BG = "#0d1117"
@@ -321,8 +358,8 @@ class App(tk.Tk):
         self.var_dmg = tk.StringVar(value="")
         self.var_kills = tk.StringVar(value="20")
         self.var_minutes = tk.StringVar(value="10")
-        self.var_map = tk.StringVar(value="Downtown")
-        self.var_room_mode = tk.StringVar(value="dm")
+        self.var_map = tk.StringVar(value="Construction")
+        self.var_room_mode = tk.StringVar(value=MODE_LABELS[0])
         self.var_head = tk.BooleanVar(value=False)
         self.var_gb_max = tk.StringVar(value="0")
 
@@ -336,9 +373,10 @@ class App(tk.Tk):
         self.cmb_map = ttk.Combobox(optf, values=MAPS, textvariable=self.var_map, state="readonly", width=14)
         self.cmb_map.grid(row=1, column=2, sticky="w", pady=(0, 6))
         ttk.Label(optf, text="Mode main").grid(row=0, column=3, sticky="w")
-        self.cmb_room_mode = ttk.Combobox(optf, values=["dm", "bomb"], textvariable=self.var_room_mode,
-                                          state="readonly", width=7)
+        self.cmb_room_mode = ttk.Combobox(optf, values=MODE_LABELS, textvariable=self.var_room_mode,
+                                          state="readonly", width=18)
         self.cmb_room_mode.grid(row=1, column=3, sticky="w", pady=(0, 6))
+        self.cmb_room_mode.bind("<<ComboboxSelected>>", self._on_room_mode_change)
         ttk.Label(optf, text="Kills").grid(row=0, column=4, sticky="w")
         self.sp_kills = ttk.Spinbox(optf, from_=10, to=200, increment=10, width=6, textvariable=self.var_kills)
         self.sp_kills.grid(row=1, column=4, sticky="w", pady=(0, 6))
@@ -937,12 +975,25 @@ class App(tk.Tk):
                 self.ent_bot_pass.delete(0, "end")
                 self.ent_bot_pass.insert(0, acc.get("password", ""))
 
+    def _on_room_mode_change(self, _ev=None):
+        """Sesuaikan kills/menit/map ke default mode (seperti di game)."""
+        mid = mode_id(self.var_room_mode.get())
+        m = ROOM_MODES.get(mid)
+        if not m:
+            return
+        self.var_kills.set(str(m["win"]))
+        self.var_minutes.set(str(m["time"]))
+        if m["def"] in MAPS:
+            self.var_map.set(m["def"])
+
     def preset_gb(self):
+        # default seperti farm GB: Kill Confirmed 50 kill, Construction, 5 menit
         self.var_bot_mode.set("gb")
+        self.var_room_mode.set("kconf — Kill Confirmed")
+        self.var_kills.set("50")
+        self.var_minutes.set("5")
+        self.var_map.set("Construction")
         self.var_seconds.set("300")
-        self.var_kills.set("100")
-        self.var_minutes.set("15")
-        self.var_map.set("Downtown")
         self._update_bot_mode()
 
     def preset_ai(self):
@@ -1054,7 +1105,7 @@ class App(tk.Tk):
             main_kw = dict(kw)
             main_kw.update(
                 user=user, password=pw, gb=True, gb_max=gb_max,
-                title="GB EXP", map=self.var_map.get(), mode=self.var_room_mode.get(),
+                title="GB EXP", map=self.var_map.get(), mode=mode_id(self.var_room_mode.get()),
                 kills=kills, time_min=minutes,
                 training_seconds=max(200.0, seconds),
             )
@@ -1071,7 +1122,7 @@ class App(tk.Tk):
                 return None
             kills, minutes = ro
             kw.update(create=True, ai=ai, title="Bot GUI", map=self.var_map.get(),
-                      mode=self.var_room_mode.get(), kills=kills, time_min=minutes)
+                      mode=mode_id(self.var_room_mode.get()), kills=kills, time_min=minutes)
         elif mode == "auto":
             kw.update(create=False, room="auto")
         elif mode == "room":

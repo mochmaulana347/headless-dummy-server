@@ -20,7 +20,8 @@ import time
 
 from .accounts import AccountStore
 from .protocol import (
-    AuthError, BattleClient, PMClient, dist, owned_bot_ents, weapon_damage, weapon_item,
+    AuthError, BattleClient, PMClient, dist, make_device, make_fp,
+    owned_bot_ents, weapon_damage, weapon_item,
 )
 
 
@@ -603,6 +604,11 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
     report(True, phase="login", account=main_login, message="cek akun")
 
     creds = [main_cred] + dummies
+    for cred in creds:
+        if not cred.get("device"):
+            cred["device"] = make_device()
+        if not cred.get("fp"):
+            cred["fp"] = make_fp()
     # 1) pastikan semua akun lepas gerbang latihan (tr_st = 0)
     for cred in creds:
         if _stopped(stop_event):
@@ -806,6 +812,14 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                                 emit("KILL", "kill %s (total %d)"
                                      % (sid_to_user.get(victim, victim), kills))
                                 report(True, kills=kills, shots=shots)
+                                # Kill Confirmed: ambil dog tag kalau ada (ktake)
+                                wd = ev.get("wd")
+                                if isinstance(wd, dict) and wd.get("id") is not None:
+                                    try:
+                                        main_b._send({"t": "ktake", "id": wd["id"],
+                                                      "by": main_id})
+                                    except Exception:
+                                        pass
                     elif t == "spawn":
                         eid = str(ev.get("id"))
                         if eid in alive:

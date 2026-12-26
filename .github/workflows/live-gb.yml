@@ -13,12 +13,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Pasang Playwright (captcha daftar dummy)
-        run: |
-          pip install playwright
-          playwright install --with-deps chromium
-      - name: Tes live mode GB (utama nembak dummy di 1 room)
+      - name: Tes live mode GB (utama nembak dummy di 1 room kconf)
         env:
           PB_TEST_USER: dmy376866
           PB_TEST_PASS: rahasia3774
+          PB_GB_DUMMY_USER: dmy730418
+          PB_GB_DUMMY_PASS: rahasia5826
         run: python tests/live_gb.py

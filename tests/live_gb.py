@@ -1,8 +1,9 @@
-"""Tes live mode GB: daftar 1 akun dummy baru (captcha Playwright), lalu
-jalankan GB: akun utama dmy376866 nembak dummy tersebut di 1 room terkunci.
+"""Tes live mode GB: akun utama nembak akun dummy di 1 room terkunci.
 
-Butuh: pip install playwright && playwright install chromium
-Env: PB_TEST_USER / PB_TEST_PASS (akun utama/eksekutor).
+Env:
+  PB_TEST_USER / PB_TEST_PASS   akun utama (eksekutor, sudah lepas latihan)
+  PB_GB_DUMMY_USER / PB_GB_DUMMY_PASS  akun dummy korban (kalau kosong,
+      didaftarkan otomatis lewat captcha Playwright).
 """
 import os
 import sys
@@ -21,12 +22,18 @@ def log(tag, text):
     print("[%s] %s" % (tag, str(text)[:300]), flush=True)
 
 
-def register_dummy():
+def _new_device():
+    return str(uuid.uuid4())
+
+
+def _new_fp():
+    return "".join("%x" % (b % 16) for b in os.urandom(8)) + ".80"
+
+
+def register_dummy(store):
     """Daftar akun dummy baru pakai token Turnstile dari browser headless."""
-    store = accmod.AccountStore()
     acc = store.generate_dummy()
-    device = str(uuid.uuid4())
-    fp = "".join("%x" % (b % 16) for b in os.urandom(8)) + ".80"
+    device, fp = _new_device(), _new_fp()
     log("GB", "minta token Turnstile via Playwright...")
     with captcha.TurnstileSession() as sess:
         token = sess.token(timeout=90)
@@ -40,8 +47,20 @@ def register_dummy():
         c.close()
     store.upsert(acc["id"], acc["password"], email=acc["email"], role=accmod.ROLE_DUMMY,
                  device=device, fp=fp, registered=True, note="")
-    log("GB", "dummy baru terdaftar: %s (%s)" % (acc["id"], acct.get("name") if acct else "?"))
+    log("GB", "dummy baru terdaftar: %s" % acc["id"])
     return {"user": acc["id"], "password": acc["password"], "device": device, "fp": fp}
+
+
+def dummy_from_env(store):
+    du = os.environ.get("PB_GB_DUMMY_USER")
+    dp = os.environ.get("PB_GB_DUMMY_PASS")
+    if not (du and dp):
+        return None
+    acc = store.find(du)
+    if not acc or not acc.get("device") or not acc.get("fp"):
+        acc = store.upsert(du, dp, role=accmod.ROLE_DUMMY, registered=True,
+                           device=_new_device(), fp=_new_fp())
+    return {"user": du, "password": dp, "device": acc.get("device"), "fp": acc.get("fp")}
 
 
 def main():
@@ -50,13 +69,15 @@ def main():
     if not main_user or not main_pass:
         print("PB_TEST_USER / PB_TEST_PASS belum diisi")
         return 1
-    try:
-        dummy = register_dummy()
-    except Exception as exc:
-        print("REGISTER DUMMY GAGAL:", exc)
-        import traceback
-        traceback.print_exc()
-        return 2
+    store = accmod.AccountStore()
+    dummy = dummy_from_env(store)
+    if dummy is None:
+        try:
+            dummy = register_dummy(store)
+        except Exception as exc:
+            print("REGISTER DUMMY GAGAL:", exc)
+            return 2
+    log("GB", "utama=%s dummy=%s (device %s)" % (main_user, dummy["user"], dummy.get("device")))
 
     state = {"kills": 0, "shots": 0}
 
@@ -66,8 +87,8 @@ def main():
 
     args = botmod.make_args(
         user=main_user, password=main_pass, gb=True,
-        title="Tes GB", map="Downtown", mode="dm",
-        kills=60, time_min=3, seconds=35, delay=0.1,
+        title="Tes GB", map="Construction", mode="kconf",
+        kills=50, time_min=5, seconds=35, delay=0.1,
         training_seconds=200, wait_players=12,
     )
     t0 = time.time()
