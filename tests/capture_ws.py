@@ -22,22 +22,30 @@ def short(payload):
         return "[data]"
 
 
+BIN_COUNT = {"n": 0}
+
+
 def main():
     from playwright.sync_api import sync_playwright
 
     logs = []
 
     def record(kind, url, payload):
-        s = short(payload)
-        if isinstance(payload, str) and any(k in s for k in SKIP):
-            return
-        logs.append((kind, url.split("/")[-1], s))
+        if isinstance(payload, str):
+            s = payload[:400]
+            if any(k in s for k in SKIP):
+                return
+            logs.append((kind, url.split("/")[-1], s))
+        else:
+            BIN_COUNT["n"] += 1
+            if BIN_COUNT["n"] <= 40:
+                logs.append((kind, url.split("/")[-1], short(payload)))
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True, args=[
             "--no-sandbox", "--disable-blink-features=AutomationControlled",
-            "--use-gl=swiftshader", "--enable-unsafe-swiftshader",
-            "--autoplay-policy=no-user-gesture-required",
+            "--use-angle=swiftshader", "--enable-unsafe-swiftshader",
+            "--ignore-gpu-blocklist", "--autoplay-policy=no-user-gesture-required",
         ])
         ctx = browser.new_context(
             locale="pt-BR", viewport={"width": 1280, "height": 800},
@@ -53,7 +61,7 @@ def main():
 
         page = ctx.new_page()
         page.on("websocket", on_ws)
-        page.on("console", lambda m: None)
+        page.on("pageerror", lambda e: print("PAGEERROR:", str(e)[:200], flush=True))
         page.goto("https://pbmobile.ch/", wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(4000)
         print("loaded:", page.url, flush=True)
@@ -65,14 +73,21 @@ def main():
         page.click("#lgGo")
         page.wait_for_timeout(6000)
         print("setelah login:", page.url, flush=True)
-        print("TRN ada:", page.evaluate("() => typeof window.TRN"), flush=True)
 
         # mulai partida latihan lewat tombol situs sendiri
         page.evaluate("() => { if (window.TRN && window.TRN.go) window.TRN.go(); }")
-        for i in range(9):
+        for i in range(40):
             page.wait_for_timeout(5000)
-            print("t+%ds url=%s ready=%s" % ((i + 1) * 5, page.url,
-                                             page.evaluate("() => !!window.GAME_READY")), flush=True)
+            info = page.evaluate("""() => ({
+                url: location.pathname,
+                ready: !!window.GAME_READY,
+                startMsg: (document.getElementById('startMsg')||{}).textContent || '',
+                ld: (document.getElementById('ldScr')||{}).textContent ? 'ld' : '',
+            })""")
+            print("t+%ds %s" % ((i + 1) * 5, json.dumps(info)), flush=True)
+            if info.get("ready"):
+                page.wait_for_timeout(15000)
+                break
 
         try:
             browser.close()
@@ -83,8 +98,8 @@ def main():
     with open("ws_capture.txt", "w", encoding="utf-8") as f:
         f.write(out)
     print("=== FRAMES ===")
-    print(out[:12000])
-    print("=== END FRAMES (%d) ===" % len(logs))
+    print(out[:16000])
+    print("=== END FRAMES (%d, bin=%d) ===" % (len(logs), BIN_COUNT["n"]))
     return 0
 
 
