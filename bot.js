@@ -19,8 +19,20 @@ const crypto = require('node:crypto');
 const LOBBY_URL = process.env.PB_URL || 'wss://pbmobile.ch/ws';
 const BUILD_LOBBY = '34b79e0741';   // dari net.js pbmobile.ch
 const BUILD_BATTLE = '0bb650b163';  // dari bundle.js pbmobile.ch
+const UA_PC = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36';
+const UA_MOBILE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (tag, text) => console.log(`[${tag}] ${text}`);
+
+// Server pbmobile.ch menolak UA kosong/terlalu tua ("Navegador desatualizado" /
+// "hack detectado"), jadi kirim header seperti browser asli.
+function wsHeaders(platform) {
+  return {
+    'User-Agent': platform === 'mobile' ? UA_MOBILE : UA_PC,
+    'Origin': 'https://pbmobile.ch',
+    'Accept-Language': 'pt-BR,pt;q=0.9,id;q=0.8,en;q=0.7',
+  };
+}
 
 // ---------------- frame biner "st" (posisi pemain) ----------------
 function encodeSt(ts, ents) {
@@ -139,7 +151,7 @@ class PMClient {
 
   connect(url, timeout = 20000) {
     return new Promise((resolve, reject) => {
-      const ws = new WebSocket(url);
+      const ws = new WebSocket(url, { headers: wsHeaders(this.platform) });
       ws.binaryType = 'arraybuffer';
       this.ws = ws;
       let opened = false;

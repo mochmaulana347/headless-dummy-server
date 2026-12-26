@@ -49,6 +49,19 @@ Playwright hanya opsional, untuk captcha saat pendaftaran akun dummy.
 - Pesan lain di match: `loaded`, `ingame`, `spawnme` (respawn setelah mati),
   `arm`/`disarm` (tanam/defuse bom), `kcskip`, `fx`, `chat`, `leavegame`,
   `inp` (`tc`/`kb`/`ms` = hitungan input manusia, dikirim tiap 60 detik).
+- **Versi & UA**: server menolak `User-Agent` kosong/terlalu tua
+  (`"Navegador desatualizado: atualize o Chrome"`) dan `bv` yang tidak cocok
+  (`"Seu jogo está desatualizado"`). Client ini mengirim UA Chrome modern +
+  `Origin` + `Accept-Language`, dan `bv` `34b79e0741` (lobby) / `0bb650b163`
+  (battle) yang diambil dari `net.js` dan `bundle.js` pbmobile.ch. Kalau situs
+  update dan server bilang "jogo desatualizado", ambil ulang:
+  `curl https://pbmobile.ch/static/game/net.js | grep -o 'bv:"[0-9a-f]*"'`
+  lalu ganti `BUILD_LOBBY` / `BUILD_BATTLE` di `pbmobile/protocol.py` dan `bot.js`.
+- **Login tidak perlu captcha**; daftar akun perlu token Turnstile.
+- Server membalas `authfail` dengan teks Portugal: `"ID ou senha incorretos."`
+  (kredensial salah), `"Confirme o captcha"` (`ts:1`), `"Acesso bloqueado:
+  hack detectado neste aparelho."` (device/fingerprint kena flag), atau pesan
+  versi di atas. `pbmobile.bot` / GUI menampilkan pesan ini apa adanya.
 - Anti-cheat: client web mengirim `jserr` (error JS, overlay asing), `q9`,
   `inp`, dan server klaim memeriksa tiap tiro/gerakan. Client headless tidak
   kena deteksi overlay DOM karena tidak punya DOM — tetap saja, patuhi aturan
