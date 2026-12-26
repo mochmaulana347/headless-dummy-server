@@ -2664,6 +2664,7 @@ class App(tk.Tk):
             self.store.load()
         except Exception:
             pass
+        self.profiles.clear()
         self.refresh_accounts()
 
 

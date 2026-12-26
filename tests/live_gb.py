@@ -100,12 +100,6 @@ def main():
 
     def capture(tag, text):
         log(tag, text)
-        s = str(text)
-        if "hasil match" in s or "exp +" in s:
-            state["result"] = s
-        if "end score" in s or s == "GO!" or "dummy " in s or "utama kena" in s or "battle " in s:
-            print("DIAG:", s, flush=True)
-            state["result"] = s
 
     def on_stats(st):
         state["kills"] = max(state["kills"], int(st.get("kills") or 0))
@@ -124,7 +118,6 @@ def main():
     dur = time.time() - t0
     print("run_gb kode=%s, durasi=%.0fs, max kills=%d, max shots=%d, exp=%d, exp_gain=%d"
           % (code, dur, state["kills"], state["shots"], state["exp"], state["exp_gain"]))
-    print("baris hasil:", state["result"])
     try:
         after = probe_acct(main_user, main_pass)
         print("SESUDAH: stats=%s gold=%s" % (after.get("stats"), after.get("gold")), flush=True)

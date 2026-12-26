@@ -123,6 +123,16 @@ ditangkap lewat Playwright.
   hitung sisa waktu dari `now` di pesan `game`). Server lalu mengirim
   `{"t":"end","score":[...],"ents":[...]}` + `acct` terbaru dan `room` kembali
   ke `Esperando`. Setelah selesai: `leavegame`.
+- **Hadiah/EXP**: server hanya memberi EXP kalau match dianggap "berhadiah".
+  Kalau lawan tidak ikut bertanding (diam saja / tanpa damage), server menolak
+  dengan `{"t":"error","text":"Partida sem prêmio: sem adversário de verdade."}`
+  (untuk lawannya: `"sem participação na partida"`) dan EXP tetap 0. Client web
+  juga mengirim `{"t":"result","mode":...,"win":...,"kills":...,"deaths":...,
+  "heads":...,"assists":...,"missions":...,"bots":...,"secs":...}` ke lobby
+  setelah match; server membalas `result` (exp/point) + `acct` baru. Bot GB
+  melakukan keduanya: dummy ikut bergerak + menembak akun utama beberapa kali,
+  lalu hasil match dilaporkan. Tes live membuktikan EXP dan gold akun utama
+  bertambah.
 - Tes live membuktikan alur penuh akun dummy baru: daftar → `needNick` →
   `setnick` → `tr_st` 1 → `tr_go` → match latihan 3 menit → `tr_st` 0 (semua
   room terbuka) → `create` room AI → `start` → `game` → `hit`/`hp`/`kill`.
@@ -187,7 +197,9 @@ Alurnya (menu di kiri, panel log di bawah):
        seperti 4v4: 1 utama + 3 teman vs 4 musuh). Dummy diam lalu respawn
        otomatis, tanpa pemain random. Semua akun kirim PRONTO (ready) sebelum
        host start. Default preset: Kill Confirmed 50 kill, map Construction,
-       5 menit, 1 musuh + 0 teman (1v1).
+       5 menit, 1 musuh + 0 teman (1v1). Dummy ikut bergerak dan menembak akun
+       utama beberapa kali supaya match dihitung server sebagai berhadiah (EXP
+       dan gold bertambah; tanpa itu server bilang "Partida sem prêmio").
      - *Room AI* — bikin room sendiri lalu lawan N bot.
      - *Room publik* — otomatis masuk room yang sedang menunggu.
      - *Room tertentu* — masuk ke ID room yang diisi.

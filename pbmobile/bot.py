@@ -1065,8 +1065,6 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
 
         main_b = battles[main_login]
         main_id = str(main_b.sid)
-        for uname, _tb in battles.items():
-            emit("BOT", "battle %s siap (game=%s)" % (uname, bool(_tb.game)))
         main_acct = main_b.acct or main_acc
         weapon = weapon_item(main_acct) or args.weapon
         dmg = args.dmg if args.dmg is not None else weapon_damage(main_acct)
@@ -1117,10 +1115,9 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
         head_hits = 0
         end_msg = None
         go_seen = False
-        main_hp = None
         main_dead_since = None
-        # dummy ikut bergerak + satu dummy menembak sekali supaya dihitung
-        # server sebagai pemain yang ikut bertanding (syarat hadiah/EXP)
+        # dummy ikut bergerak + menembak akun utama supaya dihitung server
+        # sebagai pemain yang ikut bertanding (syarat hadiah/EXP)
         enemy_meta = {}
         for uname, tb in battles.items():
             if uname == main_login:
@@ -1146,12 +1143,8 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                 if uname != main_login:
                     for ev in evs:
                         t = ev.get("t")
-                        if t == "hp" and str(ev.get("id")) == main_id:
-                            main_hp = float(ev.get("hp") or 0)
-                            emit("BOT", "utama kena hit dari %s (hp %s)"
-                                 % (uname, main_hp))
-                        elif t == "go":
-                            emit("BOT", "GO! (%s)" % uname)
+                        if t == "go":
+                            go_seen = True
                         elif t == "error":
                             emit("BOT", "error (%s): %s" % (uname, ev.get("text")))
                     continue  # event game lain diproses dari koneksi akun utama
@@ -1163,10 +1156,6 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                         eid = str(ev.get("id"))
                         if eid in hp_map:
                             hp_map[eid] = float(ev.get("hp") or 0)
-                        elif eid == main_id:
-                            main_hp = float(ev.get("hp") or 0)
-                            emit("BOT", "utama kena hit dari %s (hp %s)"
-                                 % (ev.get("from"), main_hp))
                     elif t == "kill":
                         victim = str(ev.get("victim"))
                         killer = str(ev.get("killer"))
@@ -1227,7 +1216,7 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                         go_seen = True
                         emit("BOT", "GO!")
                     elif t == "loadp":
-                        emit("BOT", "loadp %s/%s" % (ev.get("n"), ev.get("of")))
+                        emit("BOT", "memuat aset %s/%s" % (ev.get("n"), ev.get("of")))
                     elif t == "acct":
                         acct_now = ev.get("acct") or {}
                         if acct_now:
@@ -1282,8 +1271,9 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                             tb.hit(main_id, dmg=meta["dmg"], weapon=meta["weapon"])
                             meta["hit_sent"] += 1
                             meta["next_hit"] = now + 4.0
-                            emit("BOT", "dummy %s menembak utama (%d/3)"
-                                 % (first_enemy, meta["hit_sent"]))
+                            if meta["hit_sent"] == 1:
+                                emit("BOT", "dummy %s ikut menembak utama "
+                                            "(syarat hadiah EXP)" % first_enemy)
                         except Exception:
                             pass
             # dummy yang mati minta respawn (tunggu pesan 'spawn' dari server)
@@ -1351,14 +1341,6 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
             _merge_acct_stats(stats, main_b.acct, main_login)
             if store.find(main_login) is not None:
                 store.save_profile(main_login, main_b.acct)
-        if end_msg:
-            bits = []
-            for e in end_msg.get("ents") or []:
-                bits.append("%s t%s k%s d%s exp%s" % (
-                    e.get("id"), e.get("team"), e.get("kills"),
-                    e.get("deaths"), e.get("exp")))
-            emit("BOT", "end score=%s go=%s main_hp=%s | %s" % (
-                end_msg.get("score"), go_seen, main_hp, " | ".join(bits[:4])))
         match_secs = int(max(0.0, time.time() - t0))
         # tutup sesi battle dulu supaya server siap memproses hasil match
         for tb in list(battles.values()):
