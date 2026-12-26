@@ -1,4 +1,10 @@
-"""Self-test tanpa jaringan: encode/decode st, akun, payload hello."""
+"""Self-test tanpa jaringan: encode/decode st, akun, payload hello.
+
+Catatan format (dari net.js / bundle.js pbmobile.ch):
+  - client -> server : [1][float64 ts][uint8 jumlah][entitas...]
+  - server -> client : [1][uint8 len][id pengirim][float64 ts][uint8 jumlah][entitas...]
+  - batch (v2)       : [2][uint16 jumlah]{[uint16 panjang][record server]...}
+"""
 import os
 import struct
 import sys
@@ -10,19 +16,35 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from pbmobile import accounts, protocol  # noqa: E402
 
 
+def server_frame(from_id, ts, ents):
+    """Bentuk frame 'st' seperti yang dikirim server ke client (ada id pengirim)."""
+    client = protocol.encode_st(ts, ents)
+    fid = str(from_id).encode()
+    return bytes([1, len(fid)]) + fid + client[1:]
+
+
 class TestStCodec(unittest.TestCase):
-    def test_roundtrip_numeric_weapon(self):
+    def test_encode_client_format(self):
+        raw = protocol.encode_st(123, [{"id": "a", "p": [1, 2, 3], "w": 7}])
+        # [versi=1][float64 ts][jumlah=1][len id][id]...
+        self.assertEqual(raw[0], 1)
+        self.assertEqual(struct.unpack_from("<d", raw, 1)[0], 123)
+        self.assertEqual(raw[9], 1)
+        self.assertEqual(raw[10], 1)
+        self.assertEqual(raw[11:12], b"a")
+
+    def test_decode_server_frame(self):
         ents = [
             {"id": "abc123", "p": [1.25, 2.5, -3.75], "y": 0.5, "pi": -0.25,
              "c": 1, "g": 1, "r": 0, "mv": [0.5, -0.25], "w": 103004},
             {"id": "42", "p": [0, 0, 0], "y": 0, "pi": 0,
              "c": 0, "g": 0, "r": 1, "mv": [0, 0], "w": 103119},
         ]
-        raw = protocol.encode_st(1700000000000, ents)
-        self.assertEqual(raw[0], 1)
-        recs = protocol.decode_st(raw)
+        frame = server_frame("playerA", 1700000000000, ents)
+        recs = protocol.decode_st(frame)
         self.assertEqual(len(recs), 1)
         rec = recs[0]
+        self.assertEqual(rec["from"], "playerA")
         self.assertEqual(rec["ts"], 1700000000000)
         self.assertEqual(len(rec["ents"]), 2)
         a, b = rec["ents"]
@@ -36,19 +58,20 @@ class TestStCodec(unittest.TestCase):
         self.assertEqual(b["r"], 1)
         self.assertEqual(b["g"], 0)
 
-    def test_roundtrip_string_weapon(self):
-        raw = protocol.encode_st(5, [{"id": "x", "p": [1, 2, 3], "w": "k2"}])
-        rec = protocol.decode_st(raw)[0]
+    def test_decode_string_weapon(self):
+        frame = server_frame("x", 5, [{"id": "x", "p": [1, 2, 3], "w": "k2"}])
+        rec = protocol.decode_st(frame)[0]
         self.assertEqual(rec["ents"][0]["w"], "k2")
 
     def test_batch_v2(self):
-        rec1 = protocol.encode_st(10, [{"id": "a", "p": [1, 1, 1], "w": 1}])
-        rec2 = protocol.encode_st(20, [{"id": "b", "p": [2, 2, 2], "w": 2}])
+        rec1 = server_frame("a", 10, [{"id": "a", "p": [1, 1, 1], "w": 1}])
+        rec2 = server_frame("b", 20, [{"id": "b", "p": [2, 2, 2], "w": 2}])
         batch = (bytes([2]) + struct.pack("<H", 2)
                  + struct.pack("<H", len(rec1)) + rec1
                  + struct.pack("<H", len(rec2)) + rec2)
         recs = protocol.decode_st(batch)
         self.assertEqual([r["ts"] for r in recs], [10, 20])
+        self.assertEqual([r["from"] for r in recs], ["a", "b"])
         self.assertEqual(recs[1]["ents"][0]["id"], "b")
 
     def test_garbage_does_not_raise(self):
