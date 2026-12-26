@@ -22,7 +22,8 @@ def short(payload):
         return "[data]"
 
 
-BIN_COUNT = {"n": 0}
+BIN = {"send": 0, "recv": 0}
+RECV_BIN = []
 
 
 def main():
@@ -37,9 +38,15 @@ def main():
                 return
             logs.append((kind, url.split("/")[-1], s))
         else:
-            BIN_COUNT["n"] += 1
-            if BIN_COUNT["n"] <= 40:
-                logs.append((kind, url.split("/")[-1], short(payload)))
+            key = "send" if kind == "SEND" else "recv"
+            BIN[key] += 1
+            if key == "recv" and len(RECV_BIN) < 25:
+                desc = "[bin %d] %s" % (len(payload), payload[:24].hex())
+                RECV_BIN.append(desc)
+                logs.append((kind, url.split("/")[-1], desc))
+            elif key == "send" and BIN["send"] <= 8:
+                logs.append((kind, url.split("/")[-1],
+                             "[bin %d] %s" % (len(payload), payload[:24].hex())))
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True, args=[
@@ -86,7 +93,10 @@ def main():
             })""")
             print("t+%ds %s" % ((i + 1) * 5, json.dumps(info)), flush=True)
             if info.get("ready"):
-                page.wait_for_timeout(15000)
+                for k in range(12):
+                    page.wait_for_timeout(5000)
+                    print("  +%ds recv_bin=%d send_bin=%d" % (
+                        (k + 1) * 5, BIN["recv"], BIN["send"]), flush=True)
                 break
 
         try:
@@ -98,8 +108,8 @@ def main():
     with open("ws_capture.txt", "w", encoding="utf-8") as f:
         f.write(out)
     print("=== FRAMES ===")
-    print(out[:16000])
-    print("=== END FRAMES (%d, bin=%d) ===" % (len(logs), BIN_COUNT["n"]))
+    print(out[:20000])
+    print("=== END FRAMES (%d, bin send=%d recv=%d) ===" % (len(logs), BIN["send"], BIN["recv"]))
     return 0
 
 
