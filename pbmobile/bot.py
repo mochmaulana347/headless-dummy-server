@@ -834,7 +834,10 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                 emit("BOT", "waktu match habis di server")
                 break
             for uname, tb in battles.items():
-                for ev in tb.poll():
+                evs = tb.poll()
+                if uname != main_login:
+                    continue  # event game diproses dari koneksi akun utama saja
+                for ev in evs:
                     t = ev.get("t")
                     if t == "error":
                         emit("BOT", "error (%s): %s" % (uname, ev.get("text")))
@@ -845,10 +848,15 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                     elif t == "kill":
                         victim = str(ev.get("victim"))
                         killer = str(ev.get("killer"))
+                        if victim in alive and ev.get("fix"):
+                            continue  # koreksi server, bukan kill baru
+                        if victim in alive and not alive[victim]:
+                            continue
                         if victim in alive:
                             alive[victim] = False
                             hp_map[victim] = 0.0
                             dead_since[victim] = now
+                            next_spawn[victim] = now + 2.5
                             if killer == main_id:
                                 kills += 1
                                 deaths += 1
@@ -874,7 +882,7 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                         end = min(end, now + 1.5)
                     elif t == "go":
                         emit("BOT", "GO!")
-                    elif t == "acct" and uname == main_login:
+                    elif t == "acct":
                         acct_now = ev.get("acct") or {}
                         if acct_now:
                             emit("BOT", "acct utama: gold=%s exp=%s"
@@ -898,21 +906,17 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                     else:
                         if alive.get(str(tb.sid), True):
                             tb.send_state()
-            # dummy yang mati minta respawn
+            # dummy yang mati minta respawn (tunggu pesan 'spawn' dari server)
             for did, is_alive in list(alive.items()):
                 if is_alive:
                     continue
                 when = next_spawn.get(did, 0.0)
-                if now >= when and now - dead_since.get(did, now) >= 3.0:
+                if now >= when and now - dead_since.get(did, now) >= 2.5:
                     uname = sid_to_user.get(did)
                     tb = battles.get(uname)
                     if tb is not None:
                         tb.spawnme()
                         next_spawn[did] = now + 2.0
-                        # optimis: tandai hidup lagi supaya target berputar
-                        alive[did] = True
-                        hp_map[did] = 100.0
-                        dead_since.pop(did, None)
             # akun utama nembak dummy (pilih yang hp-nya masih paling besar)
             if now >= next_hit:
                 if not main_b.dead:
