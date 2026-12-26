@@ -427,6 +427,13 @@ class BattleClient extends PMClient {
     const m = await this.take(['welcome', 'authfail'], timeout);
     if (!m) throw new Error('battle tidak membalas (timeout)');
     if (m.t === 'authfail') throw new Error(m.text || 'battle ditolak server');
+    // Client web mengirim {t:'ingame'} lalu menunggu {t:'game'} (ulang tiap ~8 dtk).
+    this.game = null;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      this._sendJson({ t: 'ingame' });
+      const g = await this.take('game', attempt === 0 ? 8000 : 7000);
+      if (g) { this.game = g; break; }
+    }
     this._sendJson({ t: 'loaded' });
     return m;
   }

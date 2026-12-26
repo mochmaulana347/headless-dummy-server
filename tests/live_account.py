@@ -70,6 +70,7 @@ def main():
     w = battle.connect()
     print("resume (/jogo) OK. welcome keys:", sorted(w.keys()), "edge:", w.get("edge"),
           "room:", json.dumps(w.get("room"))[:160])
+    print("game msg:", json.dumps(battle.game)[:400] if battle.game else None)
     battle.weapon = weapon_item(acct)
 
     # fase 1: tunggu pesan awal permainan (round/go/spawn/st/battle/srly)

@@ -201,6 +201,7 @@ class PMClient:
         self.sid = None
         self.tok = None
         self.edge = None
+        self.game = None
         self.acct = None
         self.room = None
         self.nick = None
@@ -556,6 +557,15 @@ class BattleClient(PMClient):
             raise AuthError("battle tidak membalas (timeout)")
         if m.get("t") == "authfail":
             raise AuthError(m.get("text") or "battle ditolak server")
+        # Client web mengirim {t:'ingame'} lalu menunggu pesan {t:'game'}
+        # (kalau belum datang, diulang tiap ~8 detik).
+        self.game = None
+        for attempt in range(4):
+            self._send({"t": "ingame"})
+            g = self.wait_for("game", 8.0 if attempt == 0 else 7.0)
+            if g is not None:
+                self.game = g
+                break
         self._send({"t": "loaded"})
         return m
 
