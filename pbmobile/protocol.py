@@ -17,6 +17,7 @@ import json
 import math
 import os
 import random
+import re
 import struct
 import threading
 import time
@@ -26,6 +27,7 @@ import uuid
 from .ws import UA, UA_MOBILE, WS, WSError
 
 LOBBY_URL = os.environ.get("PB_URL", "wss://pbmobile.ch/ws")
+EDGE_RE = re.compile(r"^wss://[\w.-]+/ws$")
 # versi build yang dipakai client web saat file ini ditulis (dari net.js & bundle.js)
 BUILD_LOBBY = "34b79e0741"
 BUILD_BATTLE = "0bb650b163"
@@ -198,6 +200,7 @@ class PMClient:
             self.log = _log_default
         self.sid = None
         self.tok = None
+        self.edge = None
         self.acct = None
         self.room = None
         self.nick = None
@@ -233,6 +236,9 @@ class PMClient:
             self.tok = msg.get("tok") or self.tok
             if "bin" in msg:
                 self._bin = bool(msg.get("bin"))
+            edge = msg.get("edge")
+            if isinstance(edge, str) and EDGE_RE.match(edge):
+                self.edge = edge
             if msg.get("acct"):
                 self.acct = msg["acct"]
             if msg.get("room"):
@@ -346,8 +352,9 @@ class PMClient:
         return UA_MOBILE if self.platform == "mobile" else UA
 
     def connect_lobby(self, url=None, timeout=20.0):
-        self.ws = WS(url or LOBBY_URL, on_text=self._on_text, on_binary=self._on_binary,
-                     on_close=self._on_close, timeout=timeout, user_agent=self._ua())
+        self.ws = WS(url or self.edge or LOBBY_URL, on_text=self._on_text,
+                     on_binary=self._on_binary, on_close=self._on_close,
+                     timeout=timeout, user_agent=self._ua())
         self.ws.connect()
         return self
 
@@ -474,18 +481,36 @@ class PMClient:
         return nonce
 
     def wait_start(self, timeout=180.0):
-        """Tunggu match mulai, balikkan (battle_url, battle_key, room)."""
+        """Tunggu match mulai.
+
+        Balikkan (battle_url, battle_key, room). battle_url bisa None kalau
+        server tidak memberi alamat battle terpisah (mis. room latihan) —
+        pemanggil memakai self.edge atau LOBBY_URL sebagai gantinya.
+        """
         end = time.time() + timeout
+        started_room = None
+        start_deadline = None
         while time.time() < end:
+            if start_deadline is not None and time.time() > start_deadline:
+                return None, None, started_room
             left = max(0.1, end - time.time())
+            if start_deadline is not None:
+                left = max(0.1, min(left, start_deadline - time.time()))
             m = self.wait_for(("start", "battle"), left)
             if m is None:
+                if start_deadline is not None:
+                    return None, None, started_room
                 break
             battle = m.get("battle") or {}
             u, k = battle.get("u"), battle.get("k")
             if u and k:
                 return u, k, (m.get("room") or self.room)
-        raise TimeoutError("match tidak mulai (tidak ada battle.u/battle.k dari server)")
+            if m.get("t") == "start":
+                started_room = m.get("room") or self.room
+                start_deadline = time.time() + 3.0
+        if started_room is not None:
+            return None, None, started_room
+        raise TimeoutError("match tidak mulai (tidak ada pesan start/battle dari server)")
 
 
 class BattleClient(PMClient):
@@ -500,15 +525,15 @@ class BattleClient(PMClient):
     build = BUILD_BATTLE
 
     def __init__(self, battle_url, battle_key, sid, tok, nick, device=None, fp=None,
-                 platform="pc", log=None, silent=False):
+                 platform="pc", log=None, silent=False, edge=None):
         super().__init__(device=device, fp=fp, platform=platform, log=log, silent=silent)
         self.key = battle_key
         if battle_key:
             sep = "&" if "?" in battle_url else "?"
             self.url = battle_url + sep + "k=" + urllib.parse.quote(str(battle_key))
         else:
-            self.url = battle_url
-        # halaman /jogo selalu pakai bv bundle.js, walaupun connect ke lobby ws
+            self.url = battle_url or edge or LOBBY_URL
+        # halaman /jogo selalu pakai bv bundle.js, walaupun connect ke lobby/edge ws
         self.build = BUILD_BATTLE
         self.sid = sid
         self.tok = tok

@@ -154,7 +154,7 @@ def run_bot(args):
         else:
             tb = BattleClient(tr_url, tr_key, client.sid, client.tok, user,
                               device=client.device, fp=client.fp,
-                              platform=args.platform, log=log)
+                              platform=args.platform, log=log, edge=client.edge)
             try:
                 tb.connect()
                 tb.weapon = weapon
@@ -233,7 +233,8 @@ def run_bot(args):
 
     # ---- battle ----
     battle = BattleClient(battle_url, battle_key, client.sid, client.tok, user,
-                          device=client.device, fp=client.fp, platform=args.platform, log=log)
+                          device=client.device, fp=client.fp, platform=args.platform,
+                          log=log, edge=client.edge)
     try:
         battle.connect()
     except Exception as exc:

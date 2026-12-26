@@ -137,6 +137,10 @@ class TestProtocolHelpers(unittest.TestCase):
         b2 = protocol.BattleClient(protocol.LOBBY_URL, None, "sid1", "tok1", "nick", silent=True)
         self.assertEqual(b2.url, protocol.LOBBY_URL)
         self.assertEqual(b2.build, protocol.BUILD_BATTLE)
+        b3 = protocol.BattleClient(None, None, "sid1", "tok1", "nick", silent=True,
+                                   edge="wss://brl.pbmobile.ch/ws")
+        self.assertEqual(b3.url, "wss://brl.pbmobile.ch/ws")
+        self.assertEqual(b3.build, protocol.BUILD_BATTLE)
 
 
 if __name__ == "__main__":

@@ -33,9 +33,9 @@ def main():
         print("LOGIN GAGAL:", exc)
         return 1
     acct = c.acct or {}
-    print("login OK: %s | weapon=%s dmg=%s | needNick=%s" % (
-        acct.get("name"), weapon_item(acct), weapon_damage(acct), acct.get("needNick")))
-    sid, tok, dev, fp = c.sid, c.tok, c.device, c.fp
+    print("login OK: %s | weapon=%s dmg=%s | needNick=%s | edge=%s" % (
+        acct.get("name"), weapon_item(acct), weapon_damage(acct), acct.get("needNick"), c.edge))
+    sid, tok, dev, fp, edge = c.sid, c.tok, c.device, c.fp, c.edge
 
     tr = c.training_status()
     print("tr_st ->", tr)
@@ -66,7 +66,7 @@ def main():
     c.close()
     time.sleep(0.3)
 
-    battle = BattleClient(LOBBY_URL, None, sid, tok, user, device=dev, fp=fp, log=log)
+    battle = BattleClient(LOBBY_URL, None, sid, tok, user, device=dev, fp=fp, log=log, edge=edge)
     w = battle.connect()
     print("resume (/jogo) OK. welcome keys:", sorted(w.keys()), "edge:", w.get("edge"),
           "room:", json.dumps(w.get("room"))[:160])

@@ -150,6 +150,7 @@ class PMClient {
     this.ws = null;
     this.sid = null;
     this.tok = null;
+    this.edge = null;
     this.acct = null;
     this.room = null;
     this.messages = [];
@@ -196,6 +197,7 @@ class PMClient {
       if (msg.sid) this.sid = msg.sid;
       if (msg.tok) this.tok = msg.tok;
       if (msg.bin !== undefined) this.binary = !!msg.bin;
+      if (typeof msg.edge === 'string' && /^wss:\/\/[\w.-]+\/ws$/.test(msg.edge)) this.edge = msg.edge;
       if (msg.acct) this.acct = msg.acct;
       if (msg.room) this.room = msg.room;
     } else if (t === 'room' || t === 'start') {
@@ -368,13 +370,27 @@ class PMClient {
 
   async waitStart(timeout = 180000) {
     const end = Date.now() + timeout;
+    let startedRoom = null;
+    let startDeadline = 0;
     while (Date.now() < end) {
-      const m = await this.take(['start', 'battle'], Math.max(200, end - Date.now()));
-      if (!m) break;
+      if (startDeadline && Date.now() > startDeadline) {
+        return { u: null, k: null, room: startedRoom };
+      }
+      const wait = startDeadline ? Math.min(startDeadline - Date.now(), end - Date.now()) : end - Date.now();
+      const m = await this.take(['start', 'battle'], Math.max(200, wait));
+      if (!m) {
+        if (startDeadline) return { u: null, k: null, room: startedRoom };
+        break;
+      }
       const b = m.battle || {};
       if (b.u && b.k) return { u: b.u, k: b.k, room: m.room || this.room };
+      if (m.t === 'start') {
+        startedRoom = m.room || this.room;
+        startDeadline = Date.now() + 3000;
+      }
     }
-    throw new Error('match tidak mulai (tidak ada battle.u/battle.k dari server)');
+    if (startedRoom !== null) return { u: null, k: null, room: startedRoom };
+    throw new Error('match tidak mulai (tidak ada pesan start/battle dari server)');
   }
 
   close() { try { this.ws && this.ws.close(); } catch (e) {} }
@@ -383,9 +399,15 @@ class PMClient {
 class BattleClient extends PMClient {
   constructor(opts) {
     super(opts);
-    const sep = opts.url.includes('?') ? '&' : '?';
-    this.url = opts.url + sep + 'k=' + encodeURIComponent(opts.key);
-    this.key = opts.key;
+    this.key = opts.key || null;
+    if (opts.key) {
+      const sep = opts.url.includes('?') ? '&' : '?';
+      this.url = opts.url + sep + 'k=' + encodeURIComponent(opts.key);
+    } else {
+      this.url = opts.url || opts.edge || LOBBY_URL;
+    }
+    // halaman /jogo selalu memakai bv bundle.js
+    this.build = BUILD_BATTLE;
     this.sid = opts.sid;
     this.tok = opts.tok;
     this.nick = opts.nick;
@@ -399,9 +421,9 @@ class BattleClient extends PMClient {
 
   async connectBattle(timeout = 20000) {
     await this.connect(this.url, timeout);
-    this.hello(this.sid && this.tok ? 'resume' : 'hello', {
-      sid: this.sid, tok: this.tok, nick: this.nick, bk: this.key,
-    });
+    const extra = { sid: this.sid, tok: this.tok, nick: this.nick };
+    if (this.key) extra.bk = this.key;
+    this.hello(this.sid && this.tok ? 'resume' : 'hello', extra);
     const m = await this.take(['welcome', 'authfail'], timeout);
     if (!m) throw new Error('battle tidak membalas (timeout)');
     if (m.t === 'authfail') throw new Error(m.text || 'battle ditolak server');
@@ -576,6 +598,7 @@ async function main() {
       const tb = new BattleClient({
         url: info.u, key: info.k, sid: client.sid, tok: client.tok, nick: user,
         device: client.device, fp: client.fp, platform: args.platform || 'pc',
+        edge: client.edge,
       });
       await tb.connectBattle();
       tb.weapon = weapon;
@@ -648,6 +671,7 @@ async function main() {
   const battle = new BattleClient({
     url: battleInfo.u, key: battleInfo.k, sid: client.sid, tok: client.tok, nick: user,
     device: client.device, fp: client.fp, platform: args.platform || 'pc',
+    edge: client.edge,
   });
   await battle.connectBattle();
   battle.weapon = weapon;
