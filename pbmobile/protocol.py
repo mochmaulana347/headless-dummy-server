@@ -678,5 +678,38 @@ def weapon_damage(acct, default=26.0):
     return default
 
 
+def weapon_item_by_name(name, default=103004):
+    """Item id dari nama senjata di data entitas ('k2', 'ak47', ...)."""
+    info = WEAPONS.get(str(name or "").lower())
+    return info["item"] if info else default
+
+
+def owned_bot_ents(game_msg, my_id):
+    """Bot yang disimulasikan client (room latihan/AI): owner == sid kita.
+
+    Server hanya meneruskan state; bot di room AI dikirim state-nya oleh host.
+    """
+    g = (game_msg or {}).get("game") if isinstance(game_msg, dict) else None
+    if g is None and isinstance(game_msg, dict) and "ents" in game_msg:
+        g = game_msg
+    ents = (g or {}).get("ents") or []
+    out = []
+    for e in ents:
+        if not isinstance(e, dict):
+            continue
+        eid = str(e.get("id"))
+        if eid == str(my_id) or not e.get("bot"):
+            continue
+        owner = e.get("owner")
+        if owner and str(owner) != str(my_id):
+            continue
+        out.append({
+            "id": eid, "p": [0.0, 0.0, 0.0], "y": 0.0, "pi": 0.0,
+            "c": 1 if e.get("dead") else 0, "g": 1, "mv": [0, 0], "r": 0,
+            "w": weapon_item_by_name(e.get("weapon")),
+        })
+    return out
+
+
 def dist(a, b):
     return math.sqrt(sum((float(a[i]) - float(b[i])) ** 2 for i in range(3)))

@@ -439,17 +439,18 @@ class BattleClient extends PMClient {
 
   sendLoaded() { this._sendJson({ t: 'loaded' }); }
 
-  sendState() {
-    const ent = {
+  sendState(others) {
+    const ents = [{
       id: this.sid || '',
       p: this.pos.map((v) => Math.round(v * 100) / 100),
       y: Math.round(this.yaw * 1000) / 1000,
       pi: Math.round(this.pitch * 1000) / 1000,
       c: 0, g: 1, mv: [0, 0], r: 0, w: this.weapon,
-    };
+    }];
+    for (const o of others || []) ents.push(o);
     const ts = Date.now();
-    if (this.binary) this.ws.send(encodeSt(ts, [ent]));
-    else this._sendJson({ t: 'st', ts, ents: [ent] });
+    if (this.binary) this.ws.send(encodeSt(ts, ents));
+    else this._sendJson({ t: 'st', ts, ents });
   }
 
   hit(target, dmg, head, helm, weapon) {
@@ -497,6 +498,26 @@ function weaponDamage(acct) {
     if (typeof v === 'string' && WEAPONS[v.toLowerCase()]) return WEAPONS[v.toLowerCase()].dmg;
   }
   return 26;
+}
+
+function weaponItemByName(name, def = 103004) {
+  const w = WEAPONS[String(name || '').toLowerCase()];
+  return w ? w.item : def;
+}
+
+function ownedBotEnts(gameMsg, myId) {
+  const g = gameMsg && gameMsg.game;
+  const ents = (g && g.ents) || [];
+  const out = [];
+  for (const e of ents) {
+    if (!e || String(e.id) === String(myId) || !e.bot) continue;
+    if (e.owner && String(e.owner) !== String(myId)) continue;
+    out.push({
+      id: String(e.id), p: [0, 0, 0], y: 0, pi: 0, c: e.dead ? 1 : 0, g: 1,
+      mv: [0, 0], r: 0, w: weaponItemByName(e.weapon),
+    });
+  }
+  return out;
 }
 
 function dist(a, b) {
@@ -710,9 +731,17 @@ async function runMatch(battle, myId, weapon, dmg, args, seconds, opts = {}) {
   let goSeen = false;
   let shots = 0;
   let kills = 0;
+  const gcfg = (battle.game && battle.game.game) || {};
+  const bots = ownedBotEnts(battle.game, myId);
+  if (bots.length) log('BOT', `bot milik host: ${bots.length} (${bots.map((b) => b.id).join(', ')})`);
+  const battleEnd = gcfg.ends ? Number(gcfg.ends) * 1000 : 0;
 
   while (Date.now() < endTime) {
     const now = Date.now();
+    if (battleEnd && now > battleEnd + 5000) {
+      log('BOT', 'waktu match habis di server');
+      break;
+    }
     for (const ev of battle.poll()) {
       if (ev.t === 'error') log('BOT', 'error: ' + ev.text);
       else if (ev.t === 'spawn') {
@@ -737,7 +766,7 @@ async function runMatch(battle, myId, weapon, dmg, args, seconds, opts = {}) {
     }
 
     if (now >= nextState && !battle.dead) {
-      battle.sendState();
+      battle.sendState(bots);
       nextState = now + stateInterval * 1000;
     }
     if (battle.dead && now >= nextSpawn) {

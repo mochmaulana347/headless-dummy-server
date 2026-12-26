@@ -16,7 +16,7 @@ import time
 
 from .accounts import AccountStore
 from .protocol import (
-    AuthError, BattleClient, PMClient, dist, weapon_damage, weapon_item,
+    AuthError, BattleClient, PMClient, dist, owned_bot_ents, weapon_damage, weapon_item,
 )
 
 
@@ -266,9 +266,20 @@ def run_match(battle, my_id, weapon, dmg, args, seconds):
     go_seen = False
     shots = 0
     kills = 0
+    # bot di room latihan/AI disimulasikan host (kita): ikut kirim state-nya
+    bots = owned_bot_ents(getattr(battle, "game", None), my_id)
+    if bots:
+        log("BOT", "bot milik host: %d (%s)" % (len(bots), ", ".join(b["id"] for b in bots)))
+    battle_end = 0.0
+    g = ((getattr(battle, "game", None) or {}).get("game") or {})
+    if g.get("ends"):
+        battle_end = float(g["ends"])
 
     while time.time() < end:
         now = time.time()
+        if battle_end and now > battle_end + 5:
+            log("BOT", "waktu match habis di server")
+            break
 
         for ev in battle.poll():
             t = ev.get("t")
@@ -302,7 +313,7 @@ def run_match(battle, my_id, weapon, dmg, args, seconds):
 
         # posisi rutin (~20 Hz)
         if now >= next_state and not battle.dead:
-            battle.send_state()
+            battle.send_state(others=bots)
             next_state = now + args.state_interval
 
         # respawn kalau mati

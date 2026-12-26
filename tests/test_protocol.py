@@ -125,6 +125,19 @@ class TestProtocolHelpers(unittest.TestCase):
         self.assertEqual(msg["bv"], protocol.BUILD_LOBBY)
         self.assertEqual(msg["bin"], 1)
 
+    def test_owned_bot_ents(self):
+        game_msg = {"t": "game", "game": {"ents": [
+            {"id": "me1", "bot": False},
+            {"id": "b10", "bot": True, "owner": "me1", "weapon": "ak47"},
+            {"id": "b11", "bot": True, "owner": "lain", "weapon": "m4a1"},
+            {"id": "b12", "bot": True, "owner": "me1", "weapon": "k2"},
+        ]}}
+        bots = protocol.owned_bot_ents(game_msg, "me1")
+        self.assertEqual([b["id"] for b in bots], ["b10", "b12"])
+        self.assertEqual(bots[0]["w"], 103119)
+        self.assertEqual(bots[1]["w"], 103004)
+        self.assertEqual(protocol.owned_bot_ents(None, "me1"), [])
+
     def test_fp_format(self):
         fp = protocol.make_fp()
         self.assertRegex(fp, r"^[0-9a-f]{8}\.\d+$")
