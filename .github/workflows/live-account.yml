@@ -1,0 +1,19 @@
+name: live-account
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Cek login + lobby akun dummy
+        env:
+          PB_TEST_USER: dmy376866
+          PB_TEST_PASS: rahasia3774
+        run: python tests/live_account.py
