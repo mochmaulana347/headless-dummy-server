@@ -83,21 +83,54 @@ def main():
     tr = c.training_status()
     print("tr_st ->", tr)
     if tr in (1, 2):
-        c.drain(("room", "start", "battle", "error"))
+        c.drain(("room", "start", "battle", "srly", "error", "tr_auto"))
         nonce = c.start_training()
         print("tr_go dikirim (nonce %s), tunggu event..." % nonce)
-        deadline = time.time() + 15
+        deadline = time.time() + 12
+        started = False
         while time.time() < deadline:
-            ev = c.wait_for(("room", "start", "battle", "error", "tr_auto"), 3)
+            ev = c.wait_for(("room", "start", "battle", "srly", "error", "tr_auto"), 3)
             if ev is None:
                 continue
             print("event:", ev.get("t"), json.dumps(ev)[:250])
-            if ev.get("t") in ("start", "battle") and (ev.get("battle") or {}).get("u"):
-                try:
-                    test_battle(ev["battle"]["u"], ev["battle"]["k"], c.sid, c.tok, user, seconds=15)
-                except Exception as exc:
-                    print("training battle gagal:", exc)
+            if ev.get("t") == "start":
+                started = True
                 break
+        if started:
+            # pesan start tidak berisi battle; client web lalu konek ulang (resume)
+            # seperti halaman /jogo. Mari kita tiru dan lihat pesan 'battle'/'srly'.
+            print("start diterima. Coba tunggu battle di koneksi yang sama (3s)...")
+            ev = c.wait_for(("battle", "srly"), 3)
+            if ev:
+                print("dapat:", ev.get("t"), json.dumps(ev)[:250])
+            else:
+                print("tidak ada; buka koneksi kedua (resume sid/tok) seperti /jogo...")
+                c2 = PMClient(platform="pc", device=c.device, fp=c.fp, log=log)
+                c2.connect_lobby()
+                try:
+                    w2 = c2.resume_session(c.sid, c.tok, nick=user)
+                    print("resume OK keys:", sorted(w2.keys()))
+                except Exception as exc:
+                    print("resume gagal:", exc)
+                deadline2 = time.time() + 15
+                battle_info = None
+                while time.time() < deadline2:
+                    ev = c2.wait_for(("battle", "srly", "start", "room", "error", "welcome"), 3)
+                    if ev is None:
+                        continue
+                    print("c2 event:", ev.get("t"), json.dumps(ev)[:250])
+                    b = ev.get("battle") or {}
+                    if b.get("u") and b.get("k"):
+                        battle_info = (b["u"], b["k"])
+                        break
+                if battle_info:
+                    try:
+                        test_battle(battle_info[0], battle_info[1], c2.sid, c2.tok, user, seconds=15)
+                    except Exception as exc:
+                        print("training battle gagal:", exc)
+                        import traceback
+                        traceback.print_exc()
+                c2.close()
         print("tr_st setelah latihan singkat:", c.training_status())
         try:
             c.leave_room()
