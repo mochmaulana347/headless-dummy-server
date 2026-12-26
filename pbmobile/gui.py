@@ -1070,8 +1070,10 @@ class App(tk.Tk):
         # --- parameter ---
         card, inner = self._card(left, "Parameter")
         card.pack(fill="x", pady=(8, 0))
+        pf = tk.Frame(inner, bg=PANEL)
+        pf.pack(fill="x")
         for c in range(4):
-            inner.columnconfigure(c, weight=1)
+            pf.columnconfigure(c, weight=1)
         self.var_ai = tk.StringVar(value="4")
         self.var_seconds = tk.StringVar(value="60")
         self.var_delay = tk.StringVar(value="0.08")
@@ -1086,46 +1088,46 @@ class App(tk.Tk):
         self.var_gb_teammates = tk.StringVar(value="0")
 
         def cell(label, widget, r, c, pad=0):
-            tk.Label(inner, text=label, bg=PANEL, fg=DIM,
+            tk.Label(pf, text=label, bg=PANEL, fg=DIM,
                      font=font(8)).grid(row=r, column=c, sticky="w",
                                         padx=(pad, 6), pady=(0, 2))
             widget.grid(row=r + 1, column=c, sticky="ew", padx=(pad, 6), pady=(0, 8))
 
-        self.sp_ai = ttk.Spinbox(inner, from_=1, to=8, width=6,
+        self.sp_ai = ttk.Spinbox(pf, from_=1, to=8, width=6,
                                  textvariable=self.var_ai)
         cell("Jumlah bot", self.sp_ai, 0, 0)
-        self.sp_seconds = ttk.Spinbox(inner, from_=10, to=900, increment=10,
+        self.sp_seconds = ttk.Spinbox(pf, from_=10, to=900, increment=10,
                                       width=6, textvariable=self.var_seconds)
         cell("Lama (detik)", self.sp_seconds, 0, 1)
-        self.ent_dmg = ttk.Entry(inner, width=8, textvariable=self.var_dmg)
+        self.ent_dmg = ttk.Entry(pf, width=8, textvariable=self.var_dmg)
         cell("Damage (auto)", self.ent_dmg, 0, 2)
-        self.ent_delay = ttk.Entry(inner, width=8, textvariable=self.var_delay)
+        self.ent_delay = ttk.Entry(pf, width=8, textvariable=self.var_delay)
         cell("Jeda hit (dtk)", self.ent_delay, 0, 3)
 
-        self.ent_range = ttk.Entry(inner, width=8, textvariable=self.var_range)
+        self.ent_range = ttk.Entry(pf, width=8, textvariable=self.var_range)
         cell("Jarak maks (m)", self.ent_range, 2, 0)
-        self.sp_kills = ttk.Spinbox(inner, from_=10, to=200, increment=10,
+        self.sp_kills = ttk.Spinbox(pf, from_=10, to=200, increment=10,
                                     width=6, textvariable=self.var_kills)
         cell("Kills", self.sp_kills, 2, 1)
-        self.sp_minutes = ttk.Spinbox(inner, from_=1, to=20, width=6,
+        self.sp_minutes = ttk.Spinbox(pf, from_=1, to=20, width=6,
                                       textvariable=self.var_minutes)
         cell("Menit match", self.sp_minutes, 2, 2)
-        self.cmb_map = ttk.Combobox(inner, values=MAPS, textvariable=self.var_map,
+        self.cmb_map = ttk.Combobox(pf, values=MAPS, textvariable=self.var_map,
                                     state="readonly", width=12)
         cell("Map", self.cmb_map, 2, 3)
 
-        self.cmb_room_mode = ttk.Combobox(inner, values=MODE_LABELS,
+        self.cmb_room_mode = ttk.Combobox(pf, values=MODE_LABELS,
                                           textvariable=self.var_room_mode,
                                           state="readonly", width=14)
         cell("Mode room", self.cmb_room_mode, 4, 0)
         self.cmb_room_mode.bind("<<ComboboxSelected>>", self._on_room_mode_change)
-        self.sp_gb_enemies = ttk.Spinbox(inner, from_=1, to=8, width=6,
+        self.sp_gb_enemies = ttk.Spinbox(pf, from_=1, to=8, width=6,
                                          textvariable=self.var_gb_enemies)
         cell("Dummy musuh", self.sp_gb_enemies, 4, 1)
-        self.sp_gb_teammates = ttk.Spinbox(inner, from_=0, to=7, width=6,
+        self.sp_gb_teammates = ttk.Spinbox(pf, from_=0, to=7, width=6,
                                            textvariable=self.var_gb_teammates)
         cell("Dummy teman", self.sp_gb_teammates, 4, 2)
-        self.chk_head = ttk.Checkbutton(inner, text="Sisipkan headshot",
+        self.chk_head = ttk.Checkbutton(pf, text="Sisipkan headshot",
                                         variable=self.var_head,
                                         style="Card.TCheckbutton")
         self.chk_head.grid(row=5, column=3, sticky="w", pady=(10, 0))
