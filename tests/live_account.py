@@ -68,9 +68,20 @@ def main():
 
     battle = BattleClient(None, None, sid, tok, user, device=dev, fp=fp, log=log, edge=edge)
     w = battle.connect()
-    print("resume (/jogo) OK. welcome keys:", sorted(w.keys()), "edge:", w.get("edge"),
-          "room:", json.dumps(w.get("room"))[:160])
-    print("game msg:", json.dumps(battle.game)[:400] if battle.game else None)
+    print("resume (/jogo) OK. welcome keys:", sorted(w.keys()), "edge:", w.get("edge"))
+    game = battle.game or {}
+    print("game keys:", sorted(game.keys()))
+    print("game full:", json.dumps(game)[:2500])
+    roster = game.get("ents") or []
+    bots = [e for e in roster if str(e.get("id")) != str(battle.sid)]
+    print("roster:", len(roster), "bots:", len(bots), [e.get("id") for e in bots])
+    bot_ents = []
+    for e in bots:
+        wname = str(e.get("weapon") or "k2")
+        from pbmobile.protocol import WEAPONS
+        witem = (WEAPONS.get(wname.lower()) or {}).get("item", 103004)
+        bot_ents.append({"id": str(e.get("id")), "p": [0.0, 0.0, 0.0], "y": 0.0, "pi": 0.0,
+                         "c": 0, "g": 1, "mv": [0, 0], "r": 0, "w": witem})
     battle.weapon = weapon_item(acct)
 
     # fase 1+2: tiru client web: jserr q8 (checksum) + loaded + st + hit ke bot
@@ -115,7 +126,7 @@ def main():
             next_loaded = now + 2.5
             print("kirim loaded #%d" % loaded_sent)
         if now >= next_state:
-            battle.send_state()
+            battle.send_state(others=bot_ents)
             next_state = now + 0.05
         if now >= next_shot:
             target = None

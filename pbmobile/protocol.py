@@ -573,7 +573,7 @@ class BattleClient(PMClient):
         self._send({"t": "loaded"})
 
     def send_state(self, x=None, y=None, z=None, yaw=None, pitch=None, weapon=None,
-                   crouch=0, ground=1, moving=0, run=0, ts=None):
+                   crouch=0, ground=1, moving=0, run=0, ts=None, others=None):
         if x is not None:
             self.pos[0] = float(x)
         if y is not None:
@@ -586,18 +586,20 @@ class BattleClient(PMClient):
             self.pitch = float(pitch)
         if weapon is not None:
             self.weapon = weapon
-        ent = {
+        ents = [{
             "id": self.sid or "",
             "p": [round(self.pos[0], 2), round(self.pos[1], 2), round(self.pos[2], 2)],
             "y": round(self.yaw, 3), "pi": round(self.pitch, 3),
             "c": 1 if crouch else 0, "g": 1 if ground else 0,
             "mv": [moving, 0], "r": 1 if run else 0, "w": self.weapon,
-        }
+        }]
+        for other in others or []:
+            ents.append(other)
         ts_ms = int(ts if ts is not None else time.time() * 1000)
         if self._bin:
-            self.ws.send_bytes(encode_st(ts_ms, [ent]))
+            self.ws.send_bytes(encode_st(ts_ms, ents))
         else:
-            self._send({"t": "st", "ts": ts_ms, "ents": [ent]})
+            self._send({"t": "st", "ts": ts_ms, "ents": ents})
 
     def hit(self, target, dmg=26, head=False, helm=0, weapon=None, pt=0):
         """Paket "nembak": laporan kena lawan (client-authoritative)."""
