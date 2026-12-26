@@ -180,8 +180,11 @@ Alurnya:
      - *GB (cari EXP)* — **room khusus akun kamu sendiri**: akun utama bikin
        room terkunci (sandi acak 4 karakter) lalu semua akun dummy terdaftar
        masuk ke room itu sebagai korban; akun utama yang menembak, dummy diam
-       lalu respawn otomatis. Tidak ada pemain random yang ikut. Bisa dibatasi
-       jumlah dummy (`Maks dummy GB`) dan diatur kills/menit room.
+       lalu respawn otomatis. Tidak ada pemain random yang ikut. Semua akun
+       otomatis kirim PRONTO (ready) supaya host bisa start — server menolak
+       start sebelum tim lawan PRONTO. Default preset: Kill Confirmed 50 kill,
+       map Construction, 5 menit. Bisa dibatasi jumlah dummy (`Maks dummy GB`)
+       dan diatur kills/menit/mode/map room.
      - *Room AI* — bot bikin room sendiri lalu main lawan N bot (tanpa nunggu
        pemain lain; paling gampang, langsung jalan).
      - *Room publik* — otomatis masuk room yang sedang menunggu.
