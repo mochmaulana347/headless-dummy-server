@@ -23,7 +23,7 @@ import time
 import urllib.parse
 import uuid
 
-from .ws import WS, WSError
+from .ws import UA, UA_MOBILE, WS, WSError
 
 LOBBY_URL = os.environ.get("PB_URL", "wss://pbmobile.ch/ws")
 # versi build yang dipakai client web saat file ini ditulis (dari net.js & bundle.js)
@@ -308,9 +308,12 @@ class PMClient:
             raise AuthError(m.get("text") or "Ditolak server.", need_captcha=bool(m.get("ts")))
         return m
 
+    def _ua(self):
+        return UA_MOBILE if self.platform == "mobile" else UA
+
     def connect_lobby(self, url=None, timeout=20.0):
         self.ws = WS(url or LOBBY_URL, on_text=self._on_text, on_binary=self._on_binary,
-                     on_close=self._on_close, timeout=timeout)
+                     on_close=self._on_close, timeout=timeout, user_agent=self._ua())
         self.ws.connect()
         return self
 
@@ -446,7 +449,7 @@ class BattleClient(PMClient):
 
     def connect(self, timeout=20.0):
         self.ws = WS(self.url, on_text=self._on_text, on_binary=self._on_binary,
-                     on_close=self._on_close, timeout=timeout)
+                     on_close=self._on_close, timeout=timeout, user_agent=self._ua())
         self.ws.connect()
         t = "resume" if (self.sid and self.tok) else "hello"
         self._hello(t, sid=self.sid, tok=self.tok, nick=self.nick, bk=self.key)

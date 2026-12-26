@@ -9,10 +9,13 @@ import socket
 import ssl
 import struct
 import threading
+import time
 import urllib.parse
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-      "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+      "(KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36")
+UA_MOBILE = ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) "
+             "AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148")
 
 
 class WSError(Exception):
@@ -22,12 +25,14 @@ class WSError(Exception):
 class WS:
     """Koneksi WebSocket. Callback dipanggil dari thread pembaca."""
 
-    def __init__(self, url, on_text=None, on_binary=None, on_close=None, timeout=20.0):
+    def __init__(self, url, on_text=None, on_binary=None, on_close=None, timeout=20.0,
+                 user_agent=None):
         self.url = url
         self.on_text = on_text
         self.on_binary = on_binary
         self.on_close = on_close
         self.timeout = timeout
+        self.user_agent = user_agent or UA
         self.sock = None
         self._buf = b""
         self._send_lock = threading.Lock()
@@ -35,7 +40,25 @@ class WS:
         self._thread = None
 
     # ---- handshake ----
-    def connect(self):
+    def connect(self, retries=3):
+        last = None
+        for attempt in range(retries):
+            try:
+                return self._connect_once()
+            except Exception as exc:
+                last = exc
+                try:
+                    if self.sock:
+                        self.sock.close()
+                except Exception:
+                    pass
+                self.sock = None
+                self._buf = b""
+                if attempt + 1 < retries:
+                    time.sleep(0.8 * (attempt + 1))
+        raise last
+
+    def _connect_once(self):
         u = urllib.parse.urlparse(self.url)
         if u.scheme not in ("ws", "wss"):
             raise WSError("skema URL harus ws/wss: " + self.url)
@@ -65,7 +88,7 @@ class WS:
             "Origin: %s\r\n"
             "User-Agent: %s\r\n"
             "Accept-Language: pt-BR,pt;q=0.9,id;q=0.8,en;q=0.7\r\n"
-            "\r\n" % (path, host, key, origin, UA)
+            "\r\n" % (path, host, key, origin, self.user_agent)
         )
         self.sock.sendall(req.encode())
 
