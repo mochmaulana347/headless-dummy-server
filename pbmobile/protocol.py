@@ -485,27 +485,29 @@ class PMClient:
         self._send({"t": "jserr", "where": "tr", "msg": "sem integrity aimbot " + nonce})
         return nonce
 
-    def wait_start(self, timeout=180.0):
+    def wait_start(self, timeout=180.0, stop_event=None):
         """Tunggu match mulai.
 
         Balikkan (battle_url, battle_key, room). battle_url bisa None kalau
         server tidak memberi alamat battle terpisah (mis. room latihan) —
         pemanggil memakai self.edge atau LOBBY_URL sebagai gantinya.
+        stop_event (threading.Event) bisa dipakai untuk membatalkan penantian.
         """
         end = time.time() + timeout
         started_room = None
         start_deadline = None
         while time.time() < end:
+            if stop_event is not None and stop_event.is_set():
+                raise TimeoutError("dihentikan")
             if start_deadline is not None and time.time() > start_deadline:
                 return None, None, started_room
-            left = max(0.1, end - time.time())
+            left = 0.3
             if start_deadline is not None:
-                left = max(0.1, min(left, start_deadline - time.time()))
+                left = max(0.05, min(left, start_deadline - time.time()))
+            left = max(0.05, min(left, end - time.time()))
             m = self.wait_for(("start", "battle"), left)
             if m is None:
-                if start_deadline is not None:
-                    return None, None, started_room
-                break
+                continue
             battle = m.get("battle") or {}
             u, k = battle.get("u"), battle.get("k")
             if u and k:

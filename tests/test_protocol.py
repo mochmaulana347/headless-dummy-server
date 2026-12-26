@@ -142,6 +142,17 @@ class TestProtocolHelpers(unittest.TestCase):
         fp = protocol.make_fp()
         self.assertRegex(fp, r"^[0-9a-f]{8}\.\d+$")
 
+    def test_make_args_defaults(self):
+        from pbmobile import bot as botmod
+        args = botmod.make_args(user="u1", password="p1", create=True, ai=4)
+        self.assertEqual(args.user, "u1")
+        self.assertTrue(args.create)
+        self.assertEqual(args.ai, 4)
+        self.assertEqual(args.mode, "dm")
+        self.assertFalse(args.head)
+        self.assertEqual(args.platform, "pc")
+        self.assertIsNone(args.dmg)
+
     def test_battle_client_url_modes(self):
         b1 = protocol.BattleClient("wss://sgd.pbmobile.app/b1", "KUNCI", "sid1", "tok1", "nick",
                                    silent=True)

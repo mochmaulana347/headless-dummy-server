@@ -16,6 +16,10 @@ jobs:
         run: python -m compileall -q pbmobile tests
       - name: Python tests
         run: python -m unittest discover -s tests -v
+      - name: Pasang Tk + xvfb (untuk smoke test GUI)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq python3-tk xvfb
+      - name: GUI smoke test (headless)
+        run: xvfb-run -a /usr/bin/python3 tests/gui_smoke.py
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
