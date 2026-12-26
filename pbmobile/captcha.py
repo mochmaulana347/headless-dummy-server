@@ -12,6 +12,7 @@ Kalau Playwright tidak terpasang (atau captcha gagal), akun dummy tetap bisa
 didaftarkan manual lewat browser: GUI sudah menyiapkan ID, email, dan password.
 """
 import re
+import time
 
 SITE = "https://pbmobile.ch/"
 SITE_KEY_DEFAULT = "0x4AAAAAAFW0hJ-oqPGHAxOY"
@@ -40,38 +41,34 @@ def have_playwright():
 
 
 _RENDER_JS = r"""
-async ({sitekey, timeout}) => {
-  if (!window.turnstile) {
-    await new Promise((res, rej) => {
-      const s = document.createElement('script');
-      s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
-      s.onload = res;
-      s.onerror = () => rej(new Error('script turnstile gagal dimuat'));
-      document.head.appendChild(s);
-    });
-  }
-  const el = document.createElement('div');
-  el.style.cssText = 'position:fixed;left:0;top:0;width:320px;height:80px;z-index:2147483647;background:#fff';
-  document.body.appendChild(el);
-  return await new Promise((resolve, reject) => {
-    let wid = null;
-    let done = false;
-    const clean = () => {
-      try { if (wid !== null) turnstile.remove(wid); } catch (e) {}
-      try { el.remove(); } catch (e) {}
-    };
-    const ok = (token) => { if (done) return; done = true; clean(); resolve(token); };
-    const bad = (msg) => { if (done) return; done = true; clean(); reject(new Error('captcha: ' + msg)); };
-    wid = turnstile.render(el, {
+({sitekey}) => {
+  window.__pbTs = { token: '', err: '' };
+  const load = () => new Promise((res, rej) => {
+    if (window.turnstile) return res();
+    const s = document.createElement('script');
+    s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+    s.onload = res;
+    s.onerror = () => rej(new Error('script turnstile gagal dimuat'));
+    document.head.appendChild(s);
+  });
+  return load().then(() => {
+    const old = document.getElementById('pb-ts-box');
+    if (old) old.remove();
+    try { if (window.__pbTsWid) turnstile.remove(window.__pbTsWid); } catch (e) {}
+    const el = document.createElement('div');
+    el.id = 'pb-ts-box';
+    el.style.cssText = 'position:fixed;left:10px;top:10px;width:320px;height:80px;z-index:2147483647;background:#fff';
+    document.body.appendChild(el);
+    window.__pbTsWid = turnstile.render(el, {
       sitekey: sitekey,
       theme: 'dark',
       language: 'pt',
-      callback: ok,
-      'error-callback': (e) => bad(String(e)),
-      'timeout-callback': () => bad('timeout'),
+      callback: (t) => { window.__pbTs.token = t; },
+      'error-callback': (e) => { window.__pbTs.err = 'captcha: ' + String(e); },
+      'timeout-callback': () => { window.__pbTs.err = 'captcha: timeout'; },
       'expired-callback': () => {},
     });
-    setTimeout(() => bad('timeout menunggu token'), timeout * 1000);
+    return true;
   });
 }
 """
@@ -103,16 +100,50 @@ class TurnstileSession:
             locale="pt-BR",
             viewport={"width": 1280, "height": 800},
             user_agent=("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+                        "(KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"),
         )
         self._page = self._ctx.new_page()
         self._page.goto(SITE, wait_until="domcontentloaded", timeout=60000)
         return self
 
+    def _try_click_checkbox(self):
+        """Turnstile mode managed kadang minta klik 'Verify you are human'."""
+        for frame in list(self._page.frames):
+            if frame == self._page.main_frame:
+                continue
+            for sel in ("input[type=checkbox]", "[role=checkbox]", "label"):
+                try:
+                    loc = frame.locator(sel).first
+                    if loc.count() and loc.is_visible():
+                        loc.click(timeout=1500)
+                        return True
+                except Exception:
+                    continue
+        return False
+
     def token(self, timeout=60):
         if not self._page:
             raise RuntimeError("TurnstileSession belum dibuka")
-        return self._page.evaluate(_RENDER_JS, {"sitekey": self.key, "timeout": timeout})
+        self._page.evaluate(_RENDER_JS, {"sitekey": self.key})
+        end = time.time() + timeout
+        clicked_at = 0.0
+        while time.time() < end:
+            self._page.wait_for_timeout(400)
+            state = self._page.evaluate(
+                "() => ({t: (window.__pbTs && window.__pbTs.token) || '', "
+                "e: (window.__pbTs && window.__pbTs.err) || ''})")
+            if state.get("t"):
+                return state["t"]
+            if state.get("e"):
+                raise RuntimeError(state["e"])
+            # kalau 4 detik belum dapat token, coba klik checkbox di iframe
+            if time.time() - clicked_at > 4.0:
+                clicked_at = time.time()
+                try:
+                    self._try_click_checkbox()
+                except Exception:
+                    pass
+        raise RuntimeError("timeout menunggu token Turnstile")
 
     def __exit__(self, *exc):
         for obj in (self._ctx, self._browser):
