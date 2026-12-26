@@ -216,6 +216,34 @@ Aturan supaya tidak dianggap curang / kena ban:
 - Pakai satu device/fingerprint per akun dummy (GUI menyimpan `dev` + `fp` per
   akun) supaya tidak terlihat seperti banyak akun dari satu perangkat.
 
+## Tanpa VPS — 3 cara jalanin bot
+
+Tidak wajib VPS. Pilih yang paling gampang buat kamu:
+
+1. **PC / laptop (paling simpel kalau ada)** — install Python 3.8+ (atau Node 22
+   untuk `bot.js`), lalu:
+   ```bash
+   python -m pbmobile.bot --user dmy123456 --pass rahasia --create --ai 4 --seconds 60
+   # atau GUI login/daftar akun:
+   python -m pbmobile.gui
+   ```
+   Jalan selama PC nyala. Tidak perlu install apa pun lagi (stdlib saja).
+2. **HP Android (Termux, tanpa VPS)** —
+   `pkg install python` di Termux, taruh repo ini di HP, lalu jalankan perintah
+   `python -m pbmobile.bot ...` yang sama. Bisa jalan di background selama HP
+   nyala. GUI Tkinter butuh X11/VNC, jadi cukup pakai bot CLI-nya.
+3. **GitHub Actions (tanpa device nyala sama sekali, cocok dari iPhone)** —
+   di repo ini sudah ada workflow **bot**: buka tab **Actions** → pilih **bot**
+   → **Run workflow** → isi ID, password (pakai akun dummy karena password
+   muncul di log run), mode `create` + jumlah bot, lama detik → Run. Bot jalan
+   di server GitHub gratis (repo public); akun baru otomatis menjalankan
+   latihan 3 menit dulu. Batas nyaman ±5 menit per run (timeout 15 menit).
+   Mau jalan otomatis terjadwal? Tambah `schedule: cron` di workflow.
+
+VPS baru diperlukan kalau mau bot jalan 24 jam nonstop, banyak akun sekaligus,
+atau tanpa bergantung ke PC/HP yang nyala. Untuk 1–beberapa akun dummy, tiga
+cara di atas sudah cukup.
+
 ## Bot headless
 
 Python (butuh akun di `accounts.json` dari GUI, atau `--user/--pass`):

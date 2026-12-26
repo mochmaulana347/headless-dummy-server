@@ -1,0 +1,64 @@
+name: bot
+
+# Jalankan bot pbmobile.ch langsung dari GitHub (tanpa PC/VPS).
+# Tab Actions -> "bot" -> Run workflow -> isi ID, password (pakai akun dummy),
+# mode create (room AI, main sendiri vs bot) atau join (room publik otomatis).
+on:
+  workflow_dispatch:
+    inputs:
+      user:
+        description: "ID akun (dummy)"
+        required: true
+      pass:
+        description: "Password akun (pakai akun dummy; terlihat di log run)"
+        required: true
+      mode:
+        description: "create (room AI) / join (room publik auto)"
+        default: "create"
+      ai:
+        description: "Jumlah bot lawan (mode create)"
+        default: "4"
+      seconds:
+        description: "Lama ikut match / nembak (detik)"
+        default: "60"
+      nick:
+        description: "Nick (kalau akun baru belum punya nick)"
+        default: ""
+
+jobs:
+  bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Jalankan bot
+        env:
+          PB_USER_RUN: ${{ inputs.user }}
+          PB_PASS_RUN: ${{ inputs.pass }}
+          PB_MODE: ${{ inputs.mode }}
+          PB_AI: ${{ inputs.ai }}
+          PB_SECONDS: ${{ inputs.seconds }}
+          PB_NICK: ${{ inputs.nick }}
+        run: |
+          python - <<'PY'
+          import os, sys
+          sys.path.insert(0, ".")
+          from pbmobile.bot import main
+          args = [
+              "--user", os.environ["PB_USER_RUN"],
+              "--pass", os.environ["PB_PASS_RUN"],
+              "--seconds", os.environ.get("PB_SECONDS") or "60",
+          ]
+          nick = os.environ.get("PB_NICK") or ""
+          if nick:
+              args += ["--nick", nick]
+          mode = os.environ.get("PB_MODE") or "create"
+          if mode == "create":
+              args += ["--create", "--ai", os.environ.get("PB_AI") or "4"]
+          elif mode == "join":
+              args += ["--room", "auto"]
+          sys.exit(main(args))
+          PY
