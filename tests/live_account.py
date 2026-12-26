@@ -80,6 +80,33 @@ def main():
     rooms = c.request_rooms()
     print("rooms:", len(rooms), "contoh:", json.dumps(rooms[0])[:200] if rooms else None)
 
+    tr = c.training_status()
+    print("tr_st ->", tr)
+    if tr in (1, 2):
+        c.drain(("room", "start", "battle", "error"))
+        nonce = c.start_training()
+        print("tr_go dikirim (nonce %s), tunggu event..." % nonce)
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            ev = c.wait_for(("room", "start", "battle", "error", "tr_auto"), 3)
+            if ev is None:
+                continue
+            print("event:", ev.get("t"), json.dumps(ev)[:250])
+            if ev.get("t") in ("start", "battle") and (ev.get("battle") or {}).get("u"):
+                try:
+                    test_battle(ev["battle"]["u"], ev["battle"]["k"], c.sid, c.tok, user, seconds=15)
+                except Exception as exc:
+                    print("training battle gagal:", exc)
+                break
+        print("tr_st setelah latihan singkat:", c.training_status())
+        try:
+            c.leave_room()
+        except Exception:
+            pass
+        c.close()
+        print("DONE")
+        return 0
+
     battle_info = None
     try:
         room = c.create_room(title="Tes headless", map_name="Downtown", mode="dm", kills=20, time_min=10)

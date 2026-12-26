@@ -140,6 +140,38 @@ def run_bot(args):
     dmg = args.dmg if args.dmg is not None else weapon_damage(acct)
     log("BOT", "senjata (item id) = %s, dmg = %s" % (weapon, dmg))
 
+    # ---- akun baru: wajib partida latihan 3 menit sekali (tr_st / tr_go) ----
+    tr = client.training_status()
+    log("BOT", "status latihan akun (tr_st) = %s" % tr)
+    if tr in (1, 2) and not args.skip_training:
+        log("BOT", "akun baru: jalankan partida latihan 3 menit dulu (tr_go)...")
+        client.drain(("room", "start", "battle", "error"))
+        client.start_training()
+        try:
+            tr_url, tr_key, _tr_room = client.wait_start(timeout=30)
+        except Exception as exc:
+            log("BOT", "latihan tidak mulai: %s" % exc)
+        else:
+            tb = BattleClient(tr_url, tr_key, client.sid, client.tok, user,
+                              device=client.device, fp=client.fp,
+                              platform=args.platform, log=log)
+            try:
+                tb.connect()
+                tb.weapon = weapon
+                log("BOT", "latihan mulai; main %ss (boleh --skip-training untuk lewat)"
+                    % args.training_seconds)
+                run_match(tb, str(tb.sid), weapon, dmg, args, args.training_seconds)
+                tb.close()
+            except Exception as exc:
+                log("BOT", "latihan gagal: %s" % exc)
+            time.sleep(1.0)
+            log("BOT", "status latihan sekarang (tr_st) = %s" % client.training_status())
+            try:
+                client.leave_room()
+            except Exception:
+                pass
+            client.drain()
+
     # ---- lobby: pilih / buat room ----
     client.drain()
     room = None
@@ -213,22 +245,27 @@ def run_bot(args):
 
     log("BOT", "battle tersambung. Nembak mulai (dmg=%s, delay=%ss, %ss)" % (
         dmg, args.delay, args.seconds))
+    shots, kills = run_match(battle, my_id, weapon, dmg, args, args.seconds)
+    log("BOT", "selesai: %d paket hit terkirim, ~%d kill" % (shots, kills))
+    battle.close()
+    client.close()
+    return 0
+
+
+def run_match(battle, my_id, weapon, dmg, args, seconds):
+    """Loop satu match: kirim st ~20Hz, nembak lawan, respawn kalau mati."""
     t0 = time.time()
-    end = t0 + args.seconds
+    end = t0 + seconds
     next_state = 0.0
     next_shot = 0.0
     next_inp = t0 + 60.0
     next_spawn = 0.0
     shots = 0
     kills = 0
-    death_t = 0.0
 
     while time.time() < end:
         now = time.time()
 
-        # baca event dari server
-        if battle.dead and death_t == 0.0:
-            death_t = now
         for ev in battle.poll():
             t = ev.get("t")
             if t == "error":
@@ -236,19 +273,17 @@ def run_bot(args):
             elif t == "spawn":
                 if str(ev.get("id")) == my_id:
                     battle.dead = False
-                    death_t = 0.0
                     log("BOT", "respawn")
             elif t == "kill":
                 if str(ev.get("victim")) == my_id:
                     battle.dead = True
-                    death_t = now
                     log("BOT", "mati")
                 if str(ev.get("killer")) == my_id:
                     kills += 1
                     log("BOT", "kill! total=%d" % kills)
             elif t == "end":
                 log("BOT", "match selesai (pesan end)")
-                end = min(end, now + 1)
+                end = min(end, now + 1.0)
             elif t == "go":
                 log("BOT", "GO!")
 
@@ -282,14 +317,11 @@ def run_bot(args):
 
         time.sleep(0.01)
 
-    log("BOT", "selesai: %d paket hit terkirim, ~%d kill" % (shots, kills))
     try:
         battle.leavegame()
     except Exception:
         pass
-    battle.close()
-    client.close()
-    return 0
+    return shots, kills
 
 
 def main(argv=None):
@@ -310,6 +342,10 @@ def main(argv=None):
     ap.add_argument("--dmg", type=float, default=None, help="damage per hit (default: dari senjata akun)")
     ap.add_argument("--delay", type=float, default=0.08, help="jeda antar hit (detik)")
     ap.add_argument("--nick", default="", help="nick untuk akun baru yang belum punya nick")
+    ap.add_argument("--training-seconds", dest="training_seconds", type=float, default=200.0,
+                    help="lama partida latihan akun baru (3 menit = 185s)")
+    ap.add_argument("--skip-training", dest="skip_training", action="store_true",
+                    help="jangan jalankan partida latihan akun baru")
     ap.add_argument("--range", type=float, default=80.0, help="jarak maksimal target (meter)")
     ap.add_argument("--head", action="store_true", help="sisipkan hit headshot")
     ap.add_argument("--weapon", type=int, default=103004, help="fallback item id senjata (K-2)")

@@ -459,6 +459,20 @@ class PMClient:
             self.acct = m["acct"]
         return m
 
+    def training_status(self, timeout=8.0):
+        """Gerbang akun baru: {t:'tr_st', k:[]} -> tr (0/3 = bebas, 1 = wajib latihan, 2 = verifikasi)."""
+        m = self.call({"t": "tr_st", "k": []}, timeout)
+        if m is None:
+            return None
+        return m.get("tr")
+
+    def start_training(self):
+        """Mulai partida latihan 3 menit lawan bot (wajib sekali untuk akun baru)."""
+        nonce = "".join(random.choice("0123456789abcdef") for _ in range(12))
+        self._send({"t": "tr_go", "n": nonce, "k": []})
+        self._send({"t": "jserr", "where": "tr", "msg": "sem integrity aimbot " + nonce})
+        return nonce
+
     def wait_start(self, timeout=180.0):
         """Tunggu match mulai, balikkan (battle_url, battle_key, room)."""
         end = time.time() + timeout

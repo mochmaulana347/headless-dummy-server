@@ -354,6 +354,18 @@ class PMClient {
     return m;
   }
 
+  async trainingStatus() {
+    const m = await this.call({ t: 'tr_st', k: [] }, 8000);
+    return m ? m.tr : null;
+  }
+
+  startTraining() {
+    const nonce = crypto.randomBytes(6).toString('hex');
+    this._sendJson({ t: 'tr_go', n: nonce, k: [] });
+    this._sendJson({ t: 'jserr', where: 'tr', msg: 'sem integrity aimbot ' + nonce });
+    return nonce;
+  }
+
   async waitStart(timeout = 180000) {
     const end = Date.now() + timeout;
     while (Date.now() < end) {
@@ -500,6 +512,7 @@ function parseArgs(argv) {
     if (a === '--create') out.create = true;
     else if (a === '--register') out.register = true;
     else if (a === '--head') out.head = true;
+    else if (a === '--skip-training') out.skipTraining = true;
     else if (a.startsWith('--')) {
       const key = a.slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
       out[key] = argv[++i];
@@ -549,6 +562,35 @@ async function main() {
   const weapon = weaponItem(acctNow) || Number(args.weapon || 103004);
   const dmg = args.dmg !== undefined ? Number(args.dmg) : weaponDamage(acctNow);
   log('BOT', `login OK sebagai ${acctNow.name || acctNow.login || user} | gold=${acctNow.gold} cash=${acctNow.cash} | senjata=${weapon} dmg=${dmg}`);
+
+  // ---- akun baru: wajib partida latihan 3 menit sekali (tr_st / tr_go) ----
+  const tr = await client.trainingStatus();
+  log('BOT', `status latihan akun (tr_st) = ${tr}`);
+  if ((tr === 1 || tr === 2) && !args.skipTraining) {
+    log('BOT', 'akun baru: jalankan partida latihan 3 menit dulu (tr_go)...');
+    client.drain();
+    const nonce = client.startTraining();
+    log('BOT', 'tr_go dikirim (nonce ' + nonce + '), tunggu start latihan...');
+    try {
+      const info = await client.waitStart(30000);
+      const tb = new BattleClient({
+        url: info.u, key: info.k, sid: client.sid, tok: client.tok, nick: user,
+        device: client.device, fp: client.fp, platform: args.platform || 'pc',
+      });
+      await tb.connectBattle();
+      tb.weapon = weapon;
+      const trSecs = Number(args.trainingSeconds || 200);
+      log('BOT', `latihan mulai; main ${trSecs}s`);
+      await runMatch(tb, String(tb.sid), weapon, dmg, args, trSecs);
+      tb.close();
+    } catch (err) {
+      log('BOT', 'latihan gagal: ' + err.message);
+    }
+    await sleep(1000);
+    log('BOT', `status latihan sekarang (tr_st) = ${await client.trainingStatus()}`);
+    try { client.leaveRoom(); } catch (e) {}
+    client.drain();
+  }
 
   // ---- pilih / buat room ----
   let room;
@@ -612,6 +654,19 @@ async function main() {
   const myId = String(battle.sid);
   log('BOT', `battle tersambung. Nembak mulai (dmg=${dmg}, delay=${delay}s, ${seconds}s)`);
 
+  const r = await runMatch(battle, myId, weapon, dmg, args, seconds, {
+    delay, stateInterval, maxRange,
+  });
+  log('BOT', `selesai: ${r.shots} paket hit terkirim, ~${r.kills} kill`);
+  battle.close();
+  client.close();
+  process.exit(0);
+}
+
+async function runMatch(battle, myId, weapon, dmg, args, seconds, opts = {}) {
+  const delay = opts.delay !== undefined ? opts.delay : Number(args.delay || 0.08);
+  const stateInterval = opts.stateInterval !== undefined ? opts.stateInterval : Number(args.stateInterval || 0.05);
+  const maxRange = opts.maxRange !== undefined ? opts.maxRange : Number(args.range || 80);
   const t0 = Date.now();
   const endTime = t0 + seconds * 1000;
   let nextState = 0;
@@ -663,11 +718,8 @@ async function main() {
     await sleep(10);
   }
 
-  log('BOT', `selesai: ${shots} paket hit terkirim, ~${kills} kill`);
   try { battle.leavegame(); } catch (e) {}
-  battle.close();
-  client.close();
-  process.exit(0);
+  return { shots, kills };
 }
 
 main().catch((err) => {
