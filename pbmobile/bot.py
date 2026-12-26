@@ -1105,6 +1105,7 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
         end_msg = None
         go_seen = False
         main_hp = None
+        main_dead_since = None
         # dummy ikut bergerak + satu dummy menembak sekali supaya dihitung
         # server sebagai pemain yang ikut bertanding (syarat hadiah/EXP)
         enemy_meta = {}
@@ -1115,7 +1116,7 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
             enemy_meta[uname] = {
                 "tb": tb, "weapon": tb.weapon or 103004,
                 "dmg": weapon_damage(acct_d) or 27.0,
-                "hit_sent": 0, "next_hit": t0 + 2.5,
+                "hit_sent": 0, "next_hit": t0 + 1.0,
             }
         first_enemy = next((u for u in battles if u != main_login), None)
 
@@ -1148,6 +1149,13 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                         killer = str(ev.get("killer"))
                         if victim == main_id:
                             main_deaths += 1
+                            if not main_b.dead:
+                                main_b.dead = True
+                                main_dead_since = now
+                                try:
+                                    main_b.kcskip()
+                                except Exception:
+                                    pass
                         if victim in alive and ev.get("fix"):
                             continue  # koreksi server, bukan kill baru
                         if victim in alive and not alive[victim]:
@@ -1156,7 +1164,15 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                             alive[victim] = False
                             hp_map[victim] = 0.0
                             dead_since[victim] = now
-                            next_spawn[victim] = now + 2.5
+                            next_spawn[victim] = now + 1.2
+                            # pemain yang mati mengirim kcskip supaya kill dikonfirmasi
+                            vu = sid_to_user.get(victim)
+                            vtb = battles.get(vu) if vu else None
+                            if vtb is not None:
+                                try:
+                                    vtb.kcskip()
+                                except Exception:
+                                    pass
                             if killer == main_id:
                                 kills += 1
                                 deaths += 1
@@ -1173,6 +1189,9 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                                         pass
                     elif t == "spawn":
                         eid = str(ev.get("id"))
+                        if eid == main_id:
+                            main_b.dead = False
+                            main_dead_since = None
                         if eid in alive:
                             alive[eid] = True
                             hp_map[eid] = 100.0
@@ -1218,7 +1237,15 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                             mx = math.sin(now * 0.7 + idx * 1.3) * 1.2
                             mz = math.cos(now * 0.9 + idx * 1.1) * 1.2
                             tb.send_state(x=mx, y=0.0, z=mz,
-                                          yaw=now % 6.283, weapon=tb.weapon)
+                                          yaw=now % 6.283, weapon=tb.weapon,
+                                          moving=1)
+            # akun utama respawn kalau mati
+            if main_b.dead and main_dead_since is not None and now - main_dead_since >= 1.5:
+                try:
+                    main_b.spawnme()
+                except Exception:
+                    pass
+                main_dead_since = now
             # satu dummy menembak akun utama sekali (partisipasi lawan)
             if first_enemy is not None:
                 meta = enemy_meta.get(first_enemy)
@@ -1236,7 +1263,7 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                 if is_alive:
                     continue
                 when = next_spawn.get(did, 0.0)
-                if now >= when and now - dead_since.get(did, now) >= 2.5:
+                if now >= when and now - dead_since.get(did, now) >= 1.2:
                     uname = sid_to_user.get(did)
                     tb = battles.get(uname)
                     if tb is not None:

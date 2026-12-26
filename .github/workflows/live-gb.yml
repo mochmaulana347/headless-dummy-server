@@ -13,13 +13,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Probe go/loaded
-        env:
-          PB_TEST_USER: dmy376866
-          PB_TEST_PASS: rahasia3774
-        run: python tests/probe_go.py
-      - name: Tes live mode GB (utama nembak dummy di 1 room kconf)
-        if: false
+      - name: Tes live mode GB (utama nembak dummy di 1 room dm)
         env:
           PB_TEST_USER: dmy376866
           PB_TEST_PASS: rahasia3774
