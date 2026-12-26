@@ -9,11 +9,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - name: Cek live pbmobile.ch (Python)
-        run: python tests/live_check.py
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -43,3 +38,8 @@ jobs:
             process.exit(0);
           })();
           '
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Cek live pbmobile.ch (Python)
+        run: python tests/live_check.py
