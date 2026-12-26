@@ -44,17 +44,31 @@ def main():
         sorted(g.keys()), g.get("waiting"), g.get("waitOf"), g.get("ends"),
         (tb.game or {}).get("now"), len(g.get("ents") or [])))
     tb.send_loaded()
-    log("PROBE", "loaded terkirim; tunggu 12s...")
+    ent = None
+    for e in g.get("ents") or []:
+        if e.get("bot") or str(e.get("id")) != str(tb.sid):
+            if str(e.get("id")) != str(tb.sid):
+                ent = e
+                break
+    log("PROBE", "target=%s (ents: %s)" % (
+        ent and ent.get("id"),
+        [(str(e.get("id"))[:6], e.get("bot"), e.get("team")) for e in g.get("ents") or []]))
+    if ent:
+        for i in range(4):
+            tb.hit(ent["id"], dmg=30.0, weapon=103004)
+            time.sleep(0.05)
+        log("PROBE", "4 hit terkirim ke target")
+    log("PROBE", "tunggu 8s...")
     seen = []
     t0 = time.time()
-    while time.time() - t0 < 12:
+    while time.time() - t0 < 8:
         for ev in tb.poll():
             t = ev.get("t")
             if t in ("pg", "pv"):
                 continue
             seen.append(t)
-            if t in ("go", "loadp", "error", "end", "game", "start"):
-                log("PROBE", "event %s: %s" % (t, json.dumps(ev)[:260]))
+            if t in ("go", "loadp", "error", "end", "game", "start", "kill", "hp"):
+                log("PROBE", "event %s: %s" % (t, json.dumps(ev)[:320]))
         time.sleep(0.05)
     log("PROBE", "event types: %s" % ",".join(sorted(set(seen))))
     try:
