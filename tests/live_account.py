@@ -68,7 +68,8 @@ def main():
 
     battle = BattleClient(LOBBY_URL, None, sid, tok, user, device=dev, fp=fp, log=log)
     w = battle.connect()
-    print("resume (/jogo) OK. welcome keys:", sorted(w.keys()))
+    print("resume (/jogo) OK. welcome keys:", sorted(w.keys()), "edge:", w.get("edge"),
+          "room:", json.dumps(w.get("room"))[:160])
     battle.weapon = weapon_item(acct)
 
     # fase 1: tunggu pesan awal permainan (round/go/spawn/st/battle/srly)

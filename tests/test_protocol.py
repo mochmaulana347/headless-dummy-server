@@ -129,6 +129,15 @@ class TestProtocolHelpers(unittest.TestCase):
         fp = protocol.make_fp()
         self.assertRegex(fp, r"^[0-9a-f]{8}\.\d+$")
 
+    def test_battle_client_url_modes(self):
+        b1 = protocol.BattleClient("wss://sgd.pbmobile.app/b1", "KUNCI", "sid1", "tok1", "nick",
+                                   silent=True)
+        self.assertEqual(b1.url, "wss://sgd.pbmobile.app/b1?k=KUNCI")
+        self.assertEqual(b1.build, protocol.BUILD_BATTLE)
+        b2 = protocol.BattleClient(protocol.LOBBY_URL, None, "sid1", "tok1", "nick", silent=True)
+        self.assertEqual(b2.url, protocol.LOBBY_URL)
+        self.assertEqual(b2.build, protocol.BUILD_BATTLE)
+
 
 if __name__ == "__main__":
     unittest.main()

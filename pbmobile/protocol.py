@@ -506,10 +506,10 @@ class BattleClient(PMClient):
         if battle_key:
             sep = "&" if "?" in battle_url else "?"
             self.url = battle_url + sep + "k=" + urllib.parse.quote(str(battle_key))
-            self.build = BUILD_BATTLE
         else:
             self.url = battle_url
-            self.build = BUILD_LOBBY
+        # halaman /jogo selalu pakai bv bundle.js, walaupun connect ke lobby ws
+        self.build = BUILD_BATTLE
         self.sid = sid
         self.tok = tok
         self.nick = nick

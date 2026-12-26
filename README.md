@@ -8,6 +8,22 @@ untuk login akun utama / dummy.
 Tanpa dependency untuk fitur inti (Python standard library + Node 22).
 Playwright hanya opsional, untuk captcha saat pendaftaran akun dummy.
 
+## Perlu buka browser?
+
+Tidak — kecuali satu hal: **captcha pendaftaran akun baru**.
+
+- Login, daftar room, bikin/masuk room, match, kirim posisi (`st`), nembak
+  (`hit`), respawn: semua lewat WebSocket langsung ke server (lihat
+  `pbmobile/protocol.py` dan `bot.js`), tanpa game dibuka.
+- Server pbmobile.ch mewajibkan token Cloudflare Turnstile di paket
+  `{t:'hello', register:true}`. Token itu cuma bisa dibuat oleh browser yang
+  memuat widget Turnstile. Jadi browser/Playwright dipakai **sekali per akun
+  baru** untuk mengambil token; setelah akun jadi, login cukup ID+password
+  lewat WebSocket.
+- GUI punya dua jalur daftar: otomatis (Playwright headless, tanpa jendela) atau
+  manual (buka pbmobile.ch sekali di browser, isi ID/email/password yang sudah
+  disiapkan GUI). Login akun lama tidak pernah membuka browser.
+
 ## Isi repo
 
 | File | Fungsi |
