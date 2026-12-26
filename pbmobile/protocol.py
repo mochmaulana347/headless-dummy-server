@@ -31,6 +31,17 @@ BUILD_LOBBY = "34b79e0741"
 BUILD_BATTLE = "0bb650b163"
 PLATFORMS = ("pc", "mobile")
 
+# Katalog senjata awal (id -> item id + damage), dari bundle.js pbmobile.ch.
+WEAPONS = {
+    "m4a1": {"item": 103060, "dmg": 26},
+    "k2": {"item": 103004, "dmg": 27},
+    "ak47": {"item": 103119, "dmg": 33},
+    "aug": {"item": 103036, "dmg": 28},
+    "k5": {"item": 202003, "dmg": 17},
+    "m7": {"item": 301001, "dmg": 60},
+    "k400": {"item": 407001, "dmg": 90},
+}
+
 
 class AuthError(Exception):
     """Login / daftar ditolak server (pesan dari server ada di .text)."""
@@ -284,6 +295,29 @@ class PMClient:
                     return None
                 self._cond.wait(left)
 
+    def call(self, msg, timeout=10.0):
+        """Kirim pesan dengan 'req' dan tunggu balasan dengan req yang sama.
+
+        Sama seperti NETC.call di client web: balasan dicocokkan lewat req,
+        bukan lewat t (server kadang membalas dengan t lain, mis. acct).
+        """
+        req = random.randint(1, 1000000)
+        payload = dict(msg)
+        payload["req"] = req
+        with self._cond:
+            self.messages = [m for m in self.messages if m.get("req") != req]
+        self._send(payload)
+        end = time.time() + timeout
+        with self._cond:
+            while True:
+                for i, m in enumerate(self.messages):
+                    if m.get("req") == req:
+                        return self.messages.pop(i)
+                left = end - time.time()
+                if left <= 0:
+                    return None
+                self._cond.wait(left)
+
     # ---------------- handshake ----------------
     def _hello(self, t="hello", sid=None, tok=None, nick=None, **extra):
         msg = {
@@ -359,9 +393,7 @@ class PMClient:
         return m.get("list") or []
 
     def request_acct(self, timeout=10.0):
-        self.drain(("acct",))
-        self._send({"t": "acct", "req": random.randint(1, 1000000)})
-        m = self.wait_for("acct", timeout)
+        m = self.call({"t": "acct"}, timeout)
         if m and m.get("acct"):
             self.acct = m["acct"]
         return self.acct
@@ -411,6 +443,21 @@ class PMClient:
 
     def leave_room(self):
         self._send({"t": "leave"})
+
+    def check_nick(self, nick, timeout=8.0):
+        """{t:'nickcheck'} -> {nick, err?}."""
+        return self.call({"t": "nickcheck", "nick": nick}, timeout)
+
+    def set_nick(self, nick, timeout=10.0):
+        """{t:'setnick'} -> {acct} (dipakai akun baru yang belum punya nick)."""
+        m = self.call({"t": "setnick", "nick": nick}, timeout)
+        if m is None:
+            raise RuntimeError("tidak ada balasan saat atur nick")
+        if m.get("err"):
+            raise RuntimeError(m["err"])
+        if m.get("acct"):
+            self.acct = m["acct"]
+        return m
 
     def wait_start(self, timeout=180.0):
         """Tunggu match mulai, balikkan (battle_url, battle_key, room)."""
@@ -523,7 +570,10 @@ class BattleClient(PMClient):
 
 
 def weapon_item(acct):
-    """Ambil item id senjata utama dari data akun (acct.equip)."""
+    """Ambil item id senjata utama dari data akun (acct.equip['1']).
+
+    equip di server berisi id senjata berupa teks (mis. "k2") atau angka item.
+    """
     if not isinstance(acct, dict):
         return 0
     equip = acct.get("equip") or {}
@@ -532,11 +582,34 @@ def weapon_item(acct):
             val = equip.get(key)
         except AttributeError:
             val = None
+        if isinstance(val, bool):
+            continue
         if isinstance(val, (int, float)):
             return int(val)
-        if isinstance(val, str) and val.isdigit():
-            return int(val)
+        if isinstance(val, str):
+            info = WEAPONS.get(val.lower())
+            if info:
+                return info["item"]
+            if val.isdigit():
+                return int(val)
     return 0
+
+
+def weapon_damage(acct, default=26.0):
+    """Damage per peluru senjata utama akun (fallback 26)."""
+    if not isinstance(acct, dict):
+        return default
+    equip = acct.get("equip") or {}
+    for key in ("1", 1):
+        try:
+            val = equip.get(key)
+        except AttributeError:
+            val = None
+        if isinstance(val, str):
+            info = WEAPONS.get(val.lower())
+            if info and info.get("dmg"):
+                return float(info["dmg"])
+    return default
 
 
 def dist(a, b):

@@ -103,9 +103,13 @@ class TestAccounts(unittest.TestCase):
 class TestProtocolHelpers(unittest.TestCase):
     def test_weapon_item_from_acct(self):
         self.assertEqual(protocol.weapon_item({"equip": {"1": 103004}}), 103004)
+        self.assertEqual(protocol.weapon_item({"equip": {"1": "k2"}}), 103004)
+        self.assertEqual(protocol.weapon_item({"equip": {"1": "k400"}}), 407001)
         self.assertEqual(protocol.weapon_item({"equip": {"1": "103119"}}), 103119)
         self.assertEqual(protocol.weapon_item({}), 0)
         self.assertEqual(protocol.weapon_item(None), 0)
+        self.assertEqual(protocol.weapon_damage({"equip": {"1": "k2"}}), 27.0)
+        self.assertEqual(protocol.weapon_damage({}), 26.0)
 
     def test_hello_shape(self):
         c = protocol.PMClient(device="dev-1", fp="abcd.80", silent=True)

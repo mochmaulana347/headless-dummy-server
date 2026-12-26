@@ -16,7 +16,7 @@ import time
 
 from .accounts import AccountStore
 from .protocol import (
-    AuthError, BattleClient, PMClient, dist, weapon_item,
+    AuthError, BattleClient, PMClient, dist, weapon_damage, weapon_item,
 )
 
 
@@ -43,14 +43,14 @@ def room_is_host(room, sid):
 
 
 def pick_room(rooms, sid):
-    """Pilih room publik yang masih bisa dimasuki."""
+    """Pilih room publik yang masih bisa dimasuki (utamakan yang masih menunggu)."""
     cands = []
     for r in rooms:
         if not isinstance(r, dict):
             continue
-        if r.get("pw"):
+        if r.get("pw") or r.get("closed"):
             continue
-        if r.get("closed"):
+        if r.get("joinBlock") and r.get("state") != "Esperando":
             continue
         try:
             players = int(r.get("players") or 0)
@@ -58,11 +58,12 @@ def pick_room(rooms, sid):
             players = 0
         if players >= 15:
             continue
-        cands.append((players, r))
+        waiting = 0 if r.get("state") == "Esperando" else 1
+        cands.append((waiting, players, r))
     if not cands:
         return None
-    cands.sort(key=lambda x: x[0])
-    return cands[0][1]
+    cands.sort(key=lambda x: (x[0], x[1]))
+    return cands[0][2]
 
 
 def pick_target(battle, max_dist=80.0):
@@ -124,8 +125,20 @@ def run_bot(args):
     log("BOT", "login OK sebagai %s (gold=%s cash=%s)" % (
         acct.get("name") or acct.get("login") or user, acct.get("gold"), acct.get("cash")))
 
+    if acct.get("needNick") and args.nick:
+        chk = client.check_nick(args.nick)
+        if chk and chk.get("err"):
+            log("BOT", "nick ditolak: %s" % chk["err"])
+        else:
+            client.set_nick(args.nick)
+            acct = client.acct or acct
+            log("BOT", "nick diset: %s" % args.nick)
+    elif acct.get("needNick"):
+        log("BOT", "peringatan: akun belum punya nick (pakai --nick <nama> untuk set)")
+
     weapon = weapon_item(acct) or args.weapon
-    log("BOT", "senjata (item id) = %s" % weapon)
+    dmg = args.dmg if args.dmg is not None else weapon_damage(acct)
+    log("BOT", "senjata (item id) = %s, dmg = %s" % (weapon, dmg))
 
     # ---- lobby: pilih / buat room ----
     client.drain()
@@ -199,7 +212,7 @@ def run_bot(args):
     my_id = str(battle.sid)
 
     log("BOT", "battle tersambung. Nembak mulai (dmg=%s, delay=%ss, %ss)" % (
-        args.dmg, args.delay, args.seconds))
+        dmg, args.delay, args.seconds))
     t0 = time.time()
     end = t0 + args.seconds
     next_state = 0.0
@@ -254,9 +267,9 @@ def run_bot(args):
             target = pick_target(battle, max_dist=args.range)
             if target is not None:
                 if args.head and (shots % 3 == 0):
-                    battle.hit(target["id"], dmg=args.dmg * 2.5, head=True, weapon=weapon)
+                    battle.hit(target["id"], dmg=dmg * 2.5, head=True, weapon=weapon)
                 else:
-                    battle.hit(target["id"], dmg=args.dmg, weapon=weapon)
+                    battle.hit(target["id"], dmg=dmg, weapon=weapon)
                 shots += 1
                 next_shot = now + args.delay
             else:
@@ -294,8 +307,9 @@ def main(argv=None):
     ap.add_argument("--kills", type=int, default=20)
     ap.add_argument("--time-min", dest="time_min", type=int, default=10)
     ap.add_argument("--seconds", type=float, default=30.0, help="lama ikut match")
-    ap.add_argument("--dmg", type=float, default=26.0, help="damage per hit")
+    ap.add_argument("--dmg", type=float, default=None, help="damage per hit (default: dari senjata akun)")
     ap.add_argument("--delay", type=float, default=0.08, help="jeda antar hit (detik)")
+    ap.add_argument("--nick", default="", help="nick untuk akun baru yang belum punya nick")
     ap.add_argument("--range", type=float, default=80.0, help="jarak maksimal target (meter)")
     ap.add_argument("--head", action="store_true", help="sisipkan hit headshot")
     ap.add_argument("--weapon", type=int, default=103004, help="fallback item id senjata (K-2)")

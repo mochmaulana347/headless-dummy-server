@@ -14,10 +14,12 @@ import threading
 import time
 import tkinter as tk
 import webbrowser
-from tkinter import messagebox, ttk
+from tkinter import messagebox, simpledialog, ttk
 
 from .accounts import AccountStore, ROLE_DUMMY, ROLE_UTAMA
-from .protocol import AuthError, PMClient, make_device, make_fp, weapon_item
+from .protocol import (
+    AuthError, PMClient, make_device, make_fp, weapon_damage, weapon_item,
+)
 
 SITE = "https://pbmobile.ch/"
 
@@ -26,14 +28,19 @@ def short_acct(acct):
     if not acct:
         return "(data akun kosong)"
     stats = acct.get("stats") or {}
+    equip = acct.get("equip") or {}
+    wname = equip.get("1") or "-"
+    witem = weapon_item(acct)
     parts = [
         "nama: %s" % (acct.get("name") or acct.get("login") or "-"),
         "gold: %s" % acct.get("gold", 0),
         "cash: %s" % acct.get("cash", 0),
         "rank: %s" % stats.get("rank", 0),
         "exp: %s" % stats.get("exp", 0),
-        "senjata: %s" % weapon_item(acct),
+        "senjata: %s (%s, dmg %s)" % (wname, witem, weapon_damage(acct)),
     ]
+    if acct.get("needNick"):
+        parts.append("nick belum dipilih")
     return " | ".join(parts)
 
 
@@ -106,6 +113,7 @@ class App(tk.Tk):
         btns.grid(row=5, column=0, columnspan=3, sticky="w", pady=(10, 6))
         self.btn_login = ttk.Button(btns, text="Login ke pbmobile.ch", command=self.on_login)
         self.btn_login.pack(side="left")
+        ttk.Button(btns, text="Atur nick", command=self.on_set_nick).pack(side="left", padx=8)
         ttk.Button(btns, text="Buka pbmobile.ch", command=lambda: webbrowser.open(SITE)).pack(side="left", padx=8)
         ttk.Button(btns, text="Isi dari akun utama", command=self.fill_utama).pack(side="left")
 
@@ -313,6 +321,38 @@ class App(tk.Tk):
     def _login_done(self, acct):
         self.lbl_login_result.configure(text="Login OK — " + short_acct(acct))
         self.log("GUI", "login sukses: " + short_acct(acct))
+
+    def on_set_nick(self):
+        """Akun baru dari server punya needNick=true; pilih nick lewat sini."""
+        login = self.ent_login_id.get().strip()
+        pw = self.ent_login_pw.get()
+        if not login or not pw:
+            messagebox.showwarning("Atur nick", "Isi ID dan password dulu.")
+            return
+        nick = simpledialog.askstring("Atur nick", "Nick baru (2-16 huruf/angka/spasi):", parent=self)
+        if not nick:
+            return
+        nick = nick.strip()
+        existing = self.store.find(login)
+
+        def job():
+            device = (existing.get("device") if existing else "") or make_device()
+            fp = (existing.get("fp") if existing else "") or make_fp()
+            client = PMClient(device=device, fp=fp, platform="pc", log=self.log)
+            client.connect_lobby()
+            try:
+                client.login(login, pw)
+                chk = client.check_nick(nick)
+                if chk and chk.get("err"):
+                    raise RuntimeError(chk["err"])
+                client.set_nick(nick)
+                acct = client.acct
+            finally:
+                client.close()
+            self.q.put(("login_ok", acct))
+            self.q.put(("label", "Nick %s tersimpan untuk %s." % (nick, login)))
+
+        self.run_bg(job, "Atur nick gagal")
 
     def on_login_selected(self):
         acc = self.selected_account()

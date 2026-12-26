@@ -21,6 +21,15 @@ const BUILD_LOBBY = '34b79e0741';   // dari net.js pbmobile.ch
 const BUILD_BATTLE = '0bb650b163';  // dari bundle.js pbmobile.ch
 const UA_PC = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36';
 const UA_MOBILE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148';
+const WEAPONS = {
+  m4a1: { item: 103060, dmg: 26 },
+  k2: { item: 103004, dmg: 27 },
+  ak47: { item: 103119, dmg: 33 },
+  aug: { item: 103036, dmg: 28 },
+  k5: { item: 202003, dmg: 17 },
+  m7: { item: 301001, dmg: 60 },
+  k400: { item: 407001, dmg: 90 },
+};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (tag, text) => console.log(`[${tag}] ${text}`);
 
@@ -319,6 +328,32 @@ class PMClient {
   startMatch() { this._sendJson({ t: 'start' }); }
   leaveRoom() { this._sendJson({ t: 'leave' }); }
 
+  async call(msg, timeout = 10000) {
+    const req = 1 + Math.floor(Math.random() * 1e6);
+    const payload = Object.assign({ req }, msg);
+    this.messages = this.messages.filter((m) => m.req !== req);
+    this._sendJson(payload);
+    const end = Date.now() + timeout;
+    while (Date.now() < end) {
+      const i = this.messages.findIndex((m) => m.req === req);
+      if (i >= 0) return this.messages.splice(i, 1)[0];
+      await sleep(50);
+    }
+    return null;
+  }
+
+  async checkNick(nick) {
+    return this.call({ t: 'nickcheck', nick }, 8000);
+  }
+
+  async setNick(nick) {
+    const m = await this.call({ t: 'setnick', nick }, 10000);
+    if (!m) throw new Error('tidak ada balasan saat atur nick');
+    if (m.err) throw new Error(m.err);
+    if (m.acct) this.acct = m.acct;
+    return m;
+  }
+
   async waitStart(timeout = 180000) {
     const end = Date.now() + timeout;
     while (Date.now() < end) {
@@ -403,9 +438,23 @@ function weaponItem(acct) {
   for (const key of ['1', 1]) {
     const v = equip[key];
     if (typeof v === 'number') return v;
-    if (typeof v === 'string' && /^\d+$/.test(v)) return Number(v);
+    if (typeof v === 'string') {
+      const w = WEAPONS[v.toLowerCase()];
+      if (w) return w.item;
+      if (/^\d+$/.test(v)) return Number(v);
+    }
   }
   return 0;
+}
+
+function weaponDamage(acct) {
+  if (!acct || typeof acct !== 'object') return 26;
+  const equip = acct.equip || {};
+  for (const key of ['1', 1]) {
+    const v = equip[key];
+    if (typeof v === 'string' && WEAPONS[v.toLowerCase()]) return WEAPONS[v.toLowerCase()].dmg;
+  }
+  return 26;
 }
 
 function dist(a, b) {
@@ -414,12 +463,17 @@ function dist(a, b) {
 
 function pickRoom(rooms) {
   let best = null;
-  let bestPlayers = 99;
+  let bestKey = [9, 99];
   for (const r of rooms || []) {
     if (!r || r.pw || r.closed) continue;
+    if (r.joinBlock && r.state !== 'Esperando') continue;
     const players = Number(r.players || 0);
     if (players >= 15) continue;
-    if (players < bestPlayers) { bestPlayers = players; best = r; }
+    const key = [r.state === 'Esperando' ? 0 : 1, players];
+    if (key[0] < bestKey[0] || (key[0] === bestKey[0] && key[1] < bestKey[1])) {
+      bestKey = key;
+      best = r;
+    }
   }
   return best;
 }
@@ -464,7 +518,6 @@ async function main() {
     process.exit(1);
   }
   const seconds = Number(args.seconds || 30);
-  const dmg = Number(args.dmg || 26);
   const delay = Number(args.delay || 0.08);
   const stateInterval = Number(args.stateInterval || 0.05);
   const maxRange = Number(args.range || 80);
@@ -485,8 +538,17 @@ async function main() {
     process.exit(3);
   }
   const acct = client.acct || {};
-  const weapon = weaponItem(acct) || Number(args.weapon || 103004);
-  log('BOT', `login OK sebagai ${acct.name || acct.login || user} | gold=${acct.gold} cash=${acct.cash} | senjata=${weapon}`);
+  if (acct.needNick && args.nick) {
+    const chk = await client.checkNick(args.nick);
+    if (chk && chk.err) log('BOT', 'nick ditolak: ' + chk.err);
+    else { await client.setNick(args.nick); log('BOT', 'nick diset: ' + args.nick); }
+  } else if (acct.needNick) {
+    log('BOT', 'peringatan: akun belum punya nick (pakai --nick <nama> untuk set)');
+  }
+  const acctNow = client.acct || acct;
+  const weapon = weaponItem(acctNow) || Number(args.weapon || 103004);
+  const dmg = args.dmg !== undefined ? Number(args.dmg) : weaponDamage(acctNow);
+  log('BOT', `login OK sebagai ${acctNow.name || acctNow.login || user} | gold=${acctNow.gold} cash=${acctNow.cash} | senjata=${weapon} dmg=${dmg}`);
 
   // ---- pilih / buat room ----
   let room;
