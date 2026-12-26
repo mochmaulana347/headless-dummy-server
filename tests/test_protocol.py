@@ -129,6 +129,54 @@ class TestAccounts(unittest.TestCase):
         self.assertEqual(st["exp_gain"], 150)
         self.assertEqual(botmod._merge_acct_stats(st, None, "dmyx"), False)
 
+    def test_extract_and_report_result(self):
+        from pbmobile import bot as botmod
+        end_msg = {
+            "t": "end", "score": [20, 5],
+            "ents": [
+                {"id": "me1", "team": 0, "kills": 12, "deaths": 2, "heads": 3,
+                 "assists": 1, "missions": 0},
+                {"id": "x2", "team": 1, "kills": 5, "deaths": 12},
+            ],
+        }
+        f = botmod._extract_result(end_msg, "me1", 0, {"kills": 1})
+        self.assertEqual(f["kills"], 12)
+        self.assertEqual(f["deaths"], 2)
+        self.assertEqual(f["heads"], 3)
+        self.assertEqual(f["win"], 1)
+        f2 = botmod._extract_result({"score": [5, 20]}, "me1", 0, {"kills": 4})
+        self.assertEqual(f2["kills"], 4)
+        self.assertEqual(f2["win"], 0)
+        f3 = botmod._extract_result({"score": [7, 7]}, "me1", 0, {})
+        self.assertEqual(f3["win"], -1)
+
+        class FakeClient:
+            def __init__(self):
+                self.calls = []
+
+            def report_result(self, **kw):
+                self.calls.append(kw)
+                acct = {"login": "dmyx", "name": "Korban", "gold": 30, "cash": 1,
+                        "stats": {"rank": 4, "exp": 1400, "base": 1000, "next": 2000}}
+                return {"result": {"exp": 50, "point": 5}, "acct": acct}
+
+        st = {"exp": 1200, "exp_start": 1200, "exp_gain": 0}
+        logs = []
+        fc = FakeClient()
+        m = botmod._report_result(fc, "kconf", f, bots=0, secs=35,
+                                  emit=lambda tag, text: logs.append((tag, text)),
+                                  stats=st, login="dmyx")
+        self.assertTrue(m)
+        call = fc.calls[0]
+        self.assertEqual(call["mode"], "kconf")
+        self.assertEqual(call["kills"], 12)
+        self.assertEqual(call["win"], 1)
+        self.assertEqual(call["secs"], 35)
+        self.assertIs(call["treino"], False)
+        self.assertEqual(st["exp"], 1400)
+        self.assertEqual(st["exp_gain"], 200)
+        self.assertTrue(any(tag == "OK" and "+50 EXP" in text for tag, text in logs))
+
 
 class TestProtocolHelpers(unittest.TestCase):
     def test_weapon_item_from_acct(self):

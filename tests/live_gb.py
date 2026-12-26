@@ -79,11 +79,19 @@ def main():
             return 2
     log("GB", "utama=%s dummy=%s (device %s)" % (main_user, dummy["user"], dummy.get("device")))
 
-    state = {"kills": 0, "shots": 0}
+    state = {"kills": 0, "shots": 0, "exp": 0, "exp_gain": 0, "result": ""}
+
+    def capture(tag, text):
+        log(tag, text)
+        s = str(text)
+        if "hasil match" in s or "exp +" in s:
+            state["result"] = s
 
     def on_stats(st):
         state["kills"] = max(state["kills"], int(st.get("kills") or 0))
         state["shots"] = max(state["shots"], int(st.get("shots") or 0))
+        state["exp"] = max(state["exp"], int(st.get("exp") or 0))
+        state["exp_gain"] = max(state["exp_gain"], int(st.get("exp_gain") or 0))
 
     args = botmod.make_args(
         user=main_user, password=main_pass, gb=True,
@@ -92,11 +100,12 @@ def main():
         training_seconds=200, wait_players=12,
     )
     t0 = time.time()
-    code = botmod.run_gb(args, dummies=[dummy], logger=log, on_stats=on_stats)
+    code = botmod.run_gb(args, dummies=[dummy], logger=capture, on_stats=on_stats)
     dur = time.time() - t0
-    print("run_gb kode=%s, durasi=%.0fs, max kills=%d, max shots=%d" % (
-        code, dur, state["kills"], state["shots"]))
-    ok = code == 0 and state["kills"] >= 1
+    print("run_gb kode=%s, durasi=%.0fs, max kills=%d, max shots=%d, exp=%d, exp_gain=%d"
+          % (code, dur, state["kills"], state["shots"], state["exp"], state["exp_gain"]))
+    print("baris hasil:", state["result"])
+    ok = code == 0 and state["kills"] >= 1 and state["exp_gain"] > 0
     print("GB LIVE:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 

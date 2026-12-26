@@ -140,6 +140,73 @@ def _merge_acct_stats(st, acct, login=None):
     return old_exp is not None and exp != old_exp
 
 
+def _extract_result(end_msg, my_id, my_team=None, fallback=None):
+    """Ambil statistik akhir match untuk paket result dari pesan `end` server."""
+    fb = fallback or {}
+    out = {
+        "kills": int(fb.get("kills") or 0), "deaths": int(fb.get("deaths") or 0),
+        "heads": int(fb.get("heads") or 0), "assists": 0, "missions": 0, "win": 0,
+    }
+    score = None
+    if isinstance(end_msg, dict):
+        score = end_msg.get("score")
+        for e in end_msg.get("ents") or []:
+            try:
+                if str(e.get("id")) == str(my_id):
+                    for k in ("kills", "deaths", "heads", "assists", "missions"):
+                        if e.get(k) is not None:
+                            out[k] = int(e.get(k) or 0)
+                    if my_team is None and e.get("team") is not None:
+                        my_team = int(e.get("team") or 0)
+                    break
+            except Exception:
+                continue
+    if isinstance(score, (list, tuple)) and len(score) >= 2 and my_team in (0, 1):
+        a = float(score[my_team] or 0)
+        b = float(score[1 - my_team] or 0)
+        out["win"] = 1 if a > b else (0 if a < b else -1)
+    return out
+
+
+def _report_result(client, mode, fields, bots, secs, emit, stats=None,
+                   store=None, login=None, treino=False):
+    """Kirim {t:'result'} ke lobby lalu perbarui statistik/profil akun."""
+    try:
+        m = client.report_result(
+            mode=mode or "dm", win=fields.get("win", 0),
+            kills=fields.get("kills", 0), deaths=fields.get("deaths", 0),
+            heads=fields.get("heads", 0), assists=fields.get("assists", 0),
+            missions=fields.get("missions", 0), bots=bots, secs=secs,
+            treino=treino)
+    except Exception as exc:
+        emit("BOT", "lapor hasil match gagal: %s" % exc)
+        return None
+    if not m:
+        emit("BOT", "lapor hasil match: server tidak membalas")
+        return None
+    if m.get("err"):
+        emit("BOT", "lapor hasil match ditolak: %s" % m.get("err"))
+    acct = m.get("acct")
+    if acct:
+        if stats is not None:
+            _merge_acct_stats(stats, acct, login)
+        if store is not None and login:
+            store.save_profile(login, acct)
+    r = m.get("result") or {}
+    if r:
+        bits = []
+        if r.get("exp") is not None:
+            bits.append("+%s EXP" % r.get("exp"))
+        if r.get("point") is not None:
+            bits.append("+%s gold" % r.get("point"))
+        if r.get("up"):
+            bits.append("naik pangkat -> %s" % r.get("rank"))
+        emit("OK", "hasil match: " + (", ".join(bits) if bits else "tercatat"))
+    elif acct:
+        emit("BOT", "hasil match tercatat (exp %s)" % (acct.get("stats") or {}).get("exp"))
+    return m
+
+
 def run_bot(args, logger=None, stop_event=None, on_stats=None):
     """Jalankan satu akun: login -> (latihan) -> room -> match -> nembak.
 
@@ -265,13 +332,17 @@ def run_bot(args, logger=None, stop_event=None, on_stats=None):
             tb = BattleClient(tr_url, tr_key, sid0, tok0, user,
                               device=dev, fp=fpv,
                               platform=args.platform, log=plog, edge=edge)
+            tr_res = {}
+            tr_my_id = None
             try:
                 tb.connect()
+                tr_my_id = str(tb.sid)
                 tb.weapon = weapon
                 emit("BOT", "latihan mulai; main %ss" % args.training_seconds)
-                shots, kills = run_match(tb, str(tb.sid), weapon, dmg, args,
+                shots, kills = run_match(tb, tr_my_id, weapon, dmg, args,
                                          args.training_seconds, emit=emit,
-                                         stop_event=stop_event, on_stats=on_stats, stats=stats)
+                                         stop_event=stop_event, on_stats=on_stats,
+                                         stats=stats, result_sink=tr_res)
                 if tb.acct:
                     _merge_acct_stats(stats, tb.acct, user)
                     if acc is not None:
@@ -284,11 +355,16 @@ def run_bot(args, logger=None, stop_event=None, on_stats=None):
             if _stopped(stop_event):
                 emit("BOT", "dihentikan")
                 return 0
-            # sambung ulang lobby (sesi baru) untuk cek gerbang latihan & lanjut room
+            # sambung ulang lobby (sesi baru) untuk lapor hasil & cek gerbang latihan
             client = PMClient(device=dev, fp=fpv, platform=args.platform, log=plog)
             try:
                 client.connect_lobby(edge)
                 client.login(user, password)
+                if tr_res:
+                    fields = _extract_result(tr_res.get("end"), tr_my_id, None, tr_res)
+                    _report_result(client, "dm", fields, bots=tr_res.get("bots", 0),
+                                   secs=tr_res.get("secs", 0), emit=emit,
+                                   stats=stats, store=store, login=user, treino=True)
                 if client.acct:
                     _merge_acct_stats(stats, client.acct, user)
                     if acc is not None:
@@ -299,7 +375,8 @@ def run_bot(args, logger=None, stop_event=None, on_stats=None):
                 return 7
 
     if getattr(args, "training_only", False):
-        emit("BOT", "mode latihan saja: selesai.")
+        emit("BOT", "mode latihan saja: selesai (exp +%s)" % stats.get("exp_gain", 0))
+        report(True, phase="selesai", remaining=0.0, message="latihan selesai")
         client.close()
         return 0
 
@@ -389,22 +466,43 @@ def run_bot(args, logger=None, stop_event=None, on_stats=None):
 
     emit("BOT", "battle tersambung. Nembak mulai (dmg=%s, delay=%ss, %ss)" % (
         dmg, args.delay, args.seconds))
+    res = {}
     shots, kills = run_match(battle, my_id, weapon, dmg, args, args.seconds,
-                             emit=emit, stop_event=stop_event, on_stats=on_stats, stats=stats)
+                             emit=emit, stop_event=stop_event, on_stats=on_stats,
+                             stats=stats, result_sink=res)
     if battle.acct:
         _merge_acct_stats(stats, battle.acct, user)
         if acc is not None:
             store.save_profile(user, battle.acct)
+    try:
+        battle.close()
+    except Exception:
+        pass
+    room_obj = client.room if isinstance(client.room, dict) else (
+        room if isinstance(room, dict) else {})
+    room_mode = room_obj.get("mode") or args.mode or "dm"
+    my_team = None
+    for mm in room_obj.get("members") or []:
+        if str(mm.get("id")) == str(client.sid):
+            try:
+                my_team = int(mm.get("team") or 0)
+            except Exception:
+                pass
+            break
+    fields = _extract_result(res.get("end"), my_id, my_team, res)
+    _report_result(client, room_mode, fields, bots=res.get("bots", 0),
+                   secs=res.get("secs", args.seconds), emit=emit, stats=stats,
+                   store=store, login=user)
     emit("BOT", "selesai: %d paket hit terkirim, ~%d kill, exp +%s" % (
         shots, kills, stats.get("exp_gain", 0)))
     report(True, phase="selesai", shots=shots, kills=kills, remaining=0.0, message="selesai")
-    battle.close()
     client.close()
     return 0
 
 
 def run_match(battle, my_id, weapon, dmg, args, seconds,
-              emit=None, stop_event=None, on_stats=None, stats=None):
+              emit=None, stop_event=None, on_stats=None, stats=None,
+              result_sink=None):
     """Loop satu match: kirim st ~20Hz, nembak lawan, respawn kalau mati."""
     emit = emit or log
     st = stats if stats is not None else {}
@@ -422,6 +520,9 @@ def run_match(battle, my_id, weapon, dmg, args, seconds,
     go_seen = False
     shots = 0
     kills = 0
+    deaths = 0
+    head_hits = 0
+    end_msg = None
     # bot di room latihan/AI disimulasikan host (kita): ikut kirim state-nya
     bots = owned_bot_ents(getattr(battle, "game", None), my_id)
     if bots:
@@ -463,12 +564,14 @@ def run_match(battle, my_id, weapon, dmg, args, seconds,
             elif t == "kill":
                 if str(ev.get("victim")) == my_id:
                     battle.dead = True
+                    deaths += 1
                     emit("BOT", "mati")
                 if str(ev.get("killer")) == my_id:
                     kills += 1
                     emit("KILL", "kill! total=%d" % kills)
                     report(True, kills=kills, shots=shots)
             elif t == "end":
+                end_msg = ev
                 emit("BOT", "match selesai (pesan end)")
                 end = min(end, now + 1.0)
             elif t == "go":
@@ -505,6 +608,7 @@ def run_match(battle, my_id, weapon, dmg, args, seconds,
             if target is not None:
                 if args.head and (shots % 3 == 0):
                     battle.hit(target["id"], dmg=dmg * 2.5, head=True, weapon=weapon)
+                    head_hits += 1
                 else:
                     battle.hit(target["id"], dmg=dmg, weapon=weapon)
                 shots += 1
@@ -532,6 +636,12 @@ def run_match(battle, my_id, weapon, dmg, args, seconds,
 
         time.sleep(0.01)
 
+    if result_sink is not None:
+        result_sink.update({
+            "end": end_msg, "bots": len(bots),
+            "secs": int(max(0.0, time.time() - t0)),
+            "kills": kills, "deaths": deaths, "heads": head_hits,
+        })
     try:
         battle.leavegame()
     except Exception:
@@ -969,6 +1079,9 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
         shots = 0
         kills = 0
         deaths = 0
+        main_deaths = 0
+        head_hits = 0
+        end_msg = None
 
         while time.time() < end:
             now = time.time()
@@ -993,6 +1106,8 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                     elif t == "kill":
                         victim = str(ev.get("victim"))
                         killer = str(ev.get("killer"))
+                        if victim == main_id:
+                            main_deaths += 1
                         if victim in alive and ev.get("fix"):
                             continue  # koreksi server, bukan kill baru
                         if victim in alive and not alive[victim]:
@@ -1023,6 +1138,7 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                             hp_map[eid] = 100.0
                             dead_since.pop(eid, None)
                     elif t == "end":
+                        end_msg = ev
                         emit("BOT", "match selesai (pesan end)")
                         end = min(end, now + 1.5)
                     elif t == "go":
@@ -1082,6 +1198,7 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                     if target is not None:
                         if args.head and shots % 3 == 0:
                             main_b.hit(target, dmg=dmg * 2.5, head=True, weapon=weapon)
+                            head_hits += 1
                         else:
                             main_b.hit(target, dmg=dmg, weapon=weapon)
                         shots += 1
@@ -1115,17 +1232,49 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                         pass
             time.sleep(0.01)
 
-        emit("BOT", "GB selesai: %d hit, %d kill (dummy mati %d kali), exp +%s"
-             % (shots, kills, deaths, stats.get("exp_gain", 0)))
-        # akun utama terbaru (kalau server mengirim update acct)
+        # akun utama terbaru dari koneksi battle (kalau server mengirim update acct)
         if main_b.acct:
             _merge_acct_stats(stats, main_b.acct, main_login)
             if store.find(main_login) is not None:
                 store.save_profile(main_login, main_b.acct)
-            stats_now = (main_b.acct.get("stats") or {})
-            emit("BOT", "akun utama sekarang: gold=%s exp=%s (+%s)"
-                 % (main_b.acct.get("gold"), stats_now.get("exp"),
-                    stats.get("exp_gain", 0)))
+        match_secs = int(max(0.0, time.time() - t0))
+        # tutup sesi battle dulu supaya server siap memproses hasil match
+        for tb in list(battles.values()):
+            try:
+                tb.leavegame()
+            except Exception:
+                pass
+        time.sleep(0.25)
+        for tb in list(battles.values()):
+            try:
+                tb.close()
+            except Exception:
+                pass
+        battles.clear()
+        # lapor hasil match ke lobby — paket ini yang menambah EXP/gold akun
+        fields = _extract_result(end_msg, main_id, main_team,
+                                 {"kills": kills, "deaths": main_deaths,
+                                  "heads": head_hits})
+        try:
+            rc = _connect_login(main_cred, args.platform, plog, stop_event)
+        except Exception as exc:
+            rc = None
+            emit("BOT", "gagal lapor hasil match ke lobby: %s" % exc)
+        if rc is not None:
+            try:
+                _report_result(rc, args.mode or (room or {}).get("mode") or "dm",
+                               fields, bots=0, secs=match_secs, emit=emit,
+                               stats=stats, store=store, login=main_login,
+                               treino=False)
+            finally:
+                try:
+                    rc.close()
+                except Exception:
+                    pass
+        emit("BOT", "GB selesai: %d hit, %d kill (dummy mati %d kali), exp +%s"
+             % (shots, kills, deaths, stats.get("exp_gain", 0)))
+        emit("BOT", "akun utama sekarang: gold=%s exp=%s (+%s)"
+             % (stats.get("gold"), stats.get("exp"), stats.get("exp_gain", 0)))
         report(True, phase="selesai", shots=shots, kills=kills,
                remaining=0.0, message="selesai")
         return 0

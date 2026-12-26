@@ -409,6 +409,27 @@ class PMClient:
             self.acct = m["acct"]
         return self.acct
 
+    def report_result(self, mode="dm", win=0, kills=0, deaths=0, heads=0,
+                      assists=0, missions=0, bots=0, secs=0, treino=False,
+                      timeout=15.0):
+        """Laporkan hasil match ke lobby; server membalas `result` + `acct` baru.
+
+        Ini yang menambah EXP/gold di pbmobile.ch — client web mengirim paket
+        `{t:'result', ...}` setelah kembali ke lobby (lihat client.js).
+        """
+        payload = {
+            "t": "result", "mode": mode or "dm", "win": int(win),
+            "kills": int(kills), "deaths": int(deaths), "heads": int(heads),
+            "assists": int(assists), "missions": int(missions),
+            "bots": int(bots), "secs": int(secs),
+        }
+        if treino:
+            payload["treino"] = 1
+        m = self.call(payload, timeout)
+        if m and m.get("acct"):
+            self.acct = m["acct"]
+        return m
+
     def create_room(self, title="Dummy Bot Room", map_name="Downtown", mode="dm",
                     kills=20, time_min=10, pw="", srv=None, ai=0, enemies=4, dif=1,
                     balance=1, timeout=10.0):
