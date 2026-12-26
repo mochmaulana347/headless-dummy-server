@@ -73,18 +73,20 @@ def main():
     print("game msg:", json.dumps(battle.game)[:400] if battle.game else None)
     battle.weapon = weapon_item(acct)
 
-    # fase 1+2: tunggu event sambil kirim loaded (ulang) + st + hit ke bot
+    # fase 1+2: tiru client web: jserr q8 (checksum) + loaded + st + hit ke bot
     my_id = str(battle.sid)
     t0 = time.time()
-    end = t0 + 32
+    end = t0 + 40
     next_state = 0
     next_loaded = t0 + 1.5
+    next_q8 = t0 + 0.5
     next_shot = 0
     loaded_sent = 0
     go_seen = False
     shots = 0
     kills = 0
     printed = set()
+    import random as _rnd
     while time.time() < end:
         now = time.time()
         for ev in battle.poll():
@@ -103,7 +105,11 @@ def main():
                 battle.dead = False
             if t == "kill" and str(ev.get("victim")) == my_id:
                 battle.dead = True
-        if not go_seen and now >= next_loaded and loaded_sent < 10:
+        if now >= next_q8:
+            battle._send({"t": "jserr", "where": "q8",
+                          "msg": "".join(_rnd.choice("0123456789abcdef") for _ in range(16))})
+            next_q8 = now + 1.0
+        if not go_seen and now >= next_loaded and loaded_sent < 12:
             battle.send_loaded()
             loaded_sent += 1
             next_loaded = now + 2.5
