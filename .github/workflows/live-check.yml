@@ -1,7 +1,6 @@
 name: live-check
 
 on:
-  push:
   workflow_dispatch:
 
 jobs:

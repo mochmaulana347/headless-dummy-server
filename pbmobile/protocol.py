@@ -489,16 +489,27 @@ class PMClient:
 
 
 class BattleClient(PMClient):
-    """Koneksi ke server battle (match) untuk satu pemain."""
+    """Koneksi ke server battle (match) untuk satu pemain.
+
+    Dua mode:
+      - dengan battle_key  : connect ke battle.u + '?k=' + kunci (bv battle)
+      - tanpa battle_key   : connect/resume ke lobby ws (dipakai match latihan
+                             atau room yang belum memberi alamat battle)
+    """
 
     build = BUILD_BATTLE
 
     def __init__(self, battle_url, battle_key, sid, tok, nick, device=None, fp=None,
                  platform="pc", log=None, silent=False):
         super().__init__(device=device, fp=fp, platform=platform, log=log, silent=silent)
-        sep = "&" if "?" in battle_url else "?"
-        self.url = battle_url + sep + "k=" + urllib.parse.quote(str(battle_key))
         self.key = battle_key
+        if battle_key:
+            sep = "&" if "?" in battle_url else "?"
+            self.url = battle_url + sep + "k=" + urllib.parse.quote(str(battle_key))
+            self.build = BUILD_BATTLE
+        else:
+            self.url = battle_url
+            self.build = BUILD_LOBBY
         self.sid = sid
         self.tok = tok
         self.nick = nick
@@ -513,7 +524,8 @@ class BattleClient(PMClient):
                      on_close=self._on_close, timeout=timeout, user_agent=self._ua())
         self.ws.connect()
         t = "resume" if (self.sid and self.tok) else "hello"
-        self._hello(t, sid=self.sid, tok=self.tok, nick=self.nick, bk=self.key)
+        extra = {"bk": self.key} if self.key else {}
+        self._hello(t, sid=self.sid, tok=self.tok, nick=self.nick, **extra)
         m = self.wait_for(("welcome", "authfail"), timeout)
         if m is None:
             raise AuthError("battle tidak membalas (timeout)")
