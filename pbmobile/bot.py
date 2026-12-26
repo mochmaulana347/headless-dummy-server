@@ -1065,6 +1065,8 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
 
         main_b = battles[main_login]
         main_id = str(main_b.sid)
+        for uname, _tb in battles.items():
+            emit("BOT", "battle %s siap (game=%s)" % (uname, bool(_tb.game)))
         main_acct = main_b.acct or main_acc
         weapon = weapon_item(main_acct) or args.weapon
         dmg = args.dmg if args.dmg is not None else weapon_damage(main_acct)
@@ -1142,7 +1144,17 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
             for uname, tb in battles.items():
                 evs = tb.poll()
                 if uname != main_login:
-                    continue  # event game diproses dari koneksi akun utama saja
+                    for ev in evs:
+                        t = ev.get("t")
+                        if t == "hp" and str(ev.get("id")) == main_id:
+                            main_hp = float(ev.get("hp") or 0)
+                            emit("BOT", "utama kena hit dari %s (hp %s)"
+                                 % (uname, main_hp))
+                        elif t == "go":
+                            emit("BOT", "GO! (%s)" % uname)
+                        elif t == "error":
+                            emit("BOT", "error (%s): %s" % (uname, ev.get("text")))
+                    continue  # event game lain diproses dari koneksi akun utama
                 for ev in evs:
                     t = ev.get("t")
                     if t == "error":
@@ -1260,16 +1272,18 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                 except Exception:
                     pass
                 main_dead_since = now
-            # satu dummy menembak akun utama sekali (partisipasi lawan)
+            # dummy menembak akun utama beberapa kali (partisipasi lawan)
             if first_enemy is not None:
                 meta = enemy_meta.get(first_enemy)
-                if meta and meta["hit_sent"] < 1 and now >= meta["next_hit"]:
+                if meta and meta["hit_sent"] < 3 and now >= meta["next_hit"]:
                     tb = meta["tb"]
                     if alive.get(str(tb.sid), True):
                         try:
                             tb.hit(main_id, dmg=meta["dmg"], weapon=meta["weapon"])
                             meta["hit_sent"] += 1
-                            emit("BOT", "dummy %s menembak utama sekali" % first_enemy)
+                            meta["next_hit"] = now + 4.0
+                            emit("BOT", "dummy %s menembak utama (%d/3)"
+                                 % (first_enemy, meta["hit_sent"]))
                         except Exception:
                             pass
             # dummy yang mati minta respawn (tunggu pesan 'spawn' dari server)

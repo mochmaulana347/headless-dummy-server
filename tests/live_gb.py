@@ -103,7 +103,7 @@ def main():
         s = str(text)
         if "hasil match" in s or "exp +" in s:
             state["result"] = s
-        if "end score" in s or s == "GO!":
+        if "end score" in s or s == "GO!" or "dummy " in s or "utama kena" in s or "battle " in s:
             print("DIAG:", s, flush=True)
             state["result"] = s
 
