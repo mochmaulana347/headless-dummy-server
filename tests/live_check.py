@@ -40,7 +40,8 @@ def main():
     ok = True
     print("lobby:", LOBBY_URL)
 
-    for label, ua in (("chrome-131-lama", UA_OLD), ("chrome-baru", UA), ("iphone", UA_MOBILE)):
+    for label, ua in (("chrome-131-lama", UA_OLD), ("chrome-baru", UA), ("iphone", UA_MOBILE),
+                      ("undici", "undici"), ("kosong", "")):
         try:
             try_login(ua, label)
         except Exception as exc:

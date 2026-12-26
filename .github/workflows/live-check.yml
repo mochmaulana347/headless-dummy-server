@@ -12,5 +12,34 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Cek live pbmobile.ch
+      - name: Cek live pbmobile.ch (Python)
         run: python tests/live_check.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Cek UA WebSocket Node
+        run: |
+          node -e '
+          const url = "wss://pbmobile.ch/ws";
+          const hello = JSON.stringify({t:"hello", sid:null, tok:null, nick:"tidakada12345", login:"tidakada12345", pw:"salah123", register:false, plat:"pc", cross:false, dev:"11111111-2222-3333-4444-555555555555", fp:"abcdef01.90", sts:1, bin:1, bv:"34b79e0741"});
+          const tryIt = (opts, label) => new Promise((resolve) => {
+            let ws;
+            try { ws = opts ? new WebSocket(url, opts) : new WebSocket(url); }
+            catch (e) { console.log(label, "ctor error:", e.message); return resolve(); }
+            const t = setTimeout(() => { console.log(label, "timeout"); try { ws.close(); } catch (e) {} resolve(); }, 8000);
+            ws.onopen = () => ws.send(hello);
+            ws.onmessage = (ev) => {
+              const s = String(ev.data);
+              if (s.includes("authfail") || s.includes("welcome")) {
+                console.log(label, "->", s.slice(0, 200));
+                clearTimeout(t); try { ws.close(); } catch (e) {} resolve();
+              }
+            };
+            ws.onerror = () => { console.log(label, "error"); clearTimeout(t); resolve(); };
+          });
+          (async () => {
+            await tryIt(null, "default");
+            await tryIt({ headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36" } }, "headers");
+            process.exit(0);
+          })();
+          '
