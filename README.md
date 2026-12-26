@@ -115,9 +115,17 @@ ditangkap lewat Playwright.
   `[1 + uint32 item senjata | 0 + len + teks]`.
 - **Nembak**: `{"t":"hit","target":"<id>","from":"<sid>","dmg":27,"head":false,"helm":0,"w":103004,"pt":0}`
   → server menerapkan damage dan membalas `{"t":"hp","id":"<target>","hp":73.0,"from":"<sid>","helm":false}`
-  (terbukti di tes live: bot 100 → 73 untuk 1 hit K-2).
+  (terbukti di tes live: bot 100 → 73 untuk 1 hit K-2, lalu `{"t":"kill",...,"score":[n,0]}`
+  saat hp habis; bot respawn dengan `{"t":"spawn","id":"b10",...}`).
+- Room AI (`ai:1, enemies:N`) bisa dimainkan host sendirian: `{"t":"start"}`
+  langsung menjalankan match vs bot. Room biasa (`ai:0`) butuh minimal 2 pemain.
 - Match berakhir di waktu `game.ends` (jam server bisa beda dari jam lokal —
-  hitung sisa waktu dari `now` di pesan `game`). Setelah selesai: `leavegame`.
+  hitung sisa waktu dari `now` di pesan `game`). Server lalu mengirim
+  `{"t":"end","score":[...],"ents":[...]}` + `acct` terbaru dan `room` kembali
+  ke `Esperando`. Setelah selesai: `leavegame`.
+- Tes live membuktikan alur penuh akun dummy baru: daftar → `needNick` →
+  `setnick` → `tr_st` 1 → `tr_go` → match latihan 3 menit → `tr_st` 0 (semua
+  room terbuka) → `create` room AI → `start` → `game` → `hit`/`hp`/`kill`.
 
 ### 3. Versi, UA, anti-cheat
 
@@ -214,12 +222,13 @@ Python (butuh akun di `accounts.json` dari GUI, atau `--user/--pass`):
 
 ```bash
 python -m pbmobile.bot --user dmy123456 --pass rahasia --room auto --seconds 30
-python -m pbmobile.bot --user dmy123456 --pass rahasia --create --seconds 60
+python -m pbmobile.bot --user dmy123456 --pass rahasia --create --ai 4 --seconds 60
 ```
 
 Opsi penting: `--dmg 26` (default: damage senjata akun), `--delay 0.08`,
-`--range 80`, `--head`, `--create`, `--room <id>`, `--map Downtown`,
-`--mode dm|bomb`, `--kills 20`, `--time-min 10`, `--nick <nama>` (akun baru),
+`--range 80`, `--head`, `--create`, `--ai <jumlah bot>` (room latihan AI, host
+bisa mulai sendiri), `--room <id>`, `--map Downtown`, `--mode dm|bomb`,
+`--kills 20`, `--time-min 10`, `--nick <nama>` (akun baru),
 `--training-seconds 200`, `--skip-training`.
 Daftar akun baru dari CLI: `--register --email x@mailinator.com --ts <token>`.
 
@@ -227,7 +236,7 @@ Node 22+ (tanpa npm install):
 
 ```bash
 node bot.js dmy123456 rahasia --room auto --seconds 30 --nick NamaNick
-node bot.js dmy123456 rahasia --create --seconds 60 --dmg 26 --delay 0.08
+node bot.js dmy123456 rahasia --create --ai 4 --seconds 60 --dmg 26 --delay 0.08
 ```
 
 Opsi Node sama seperti Python (pakai tanda minus, mis. `--training-seconds 200`,

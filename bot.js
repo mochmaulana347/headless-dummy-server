@@ -304,8 +304,12 @@ class PMClient {
       random: false,
       lock: { p: true, s: true, m: true, t: true, rpg: false },
       obs: { tp: false, fc: false, en: false, hp: false },
-      joinBlock: false, balance: 1, ai: 0, sp: '',
+      joinBlock: false, balance: 1, ai: opts.ai ? 1 : 0, sp: '',
     };
+    if (opts.ai) {
+      room.enemies = Number(opts.enemies || opts.ai || 4);
+      room.dif = 1;
+    }
     this._sendJson({ t: 'create', room });
     const m = await this.take(['room', 'error'], 10000);
     if (!m) throw new Error('tidak ada balasan saat buat room');
@@ -662,7 +666,11 @@ async function main() {
   // ---- pilih / buat room ----
   let room;
   if (args.create) {
-    room = await client.createRoom({ map: args.map || 'Downtown', mode: args.mode || 'dm', kills: Number(args.kills || 20), time: Number(args.time || 10) });
+    room = await client.createRoom({
+      map: args.map || 'Downtown', mode: args.mode || 'dm',
+      kills: Number(args.kills || 20), time: Number(args.time || 10),
+      ai: args.ai ? 1 : 0, enemies: Number(args.ai || 0) || 4,
+    });
     log('BOT', `room dibuat: ${room.id} (${room.title})`);
   } else {
     const rooms = await client.requestRooms();
@@ -684,16 +692,17 @@ async function main() {
 
   if (room && String(room.host) === String(client.sid)) {
     log('BOT', "kita host. Tunggu pemain lain lalu kirim {t:'start'}...");
+    const need = args.ai ? 1 : Number(args.minPlayers || 2);
     const deadline = Date.now() + Number(args.waitPlayers || 15) * 1000;
     while (Date.now() < deadline) {
       for (const ev of client.poll()) {
         if (ev.t === 'room') room = ev.room || room;
         if (ev.t === 'error') log('BOT', 'error: ' + ev.text);
       }
-      if (((room && room.members) || []).length >= Number(args.minPlayers || 2)) break;
+      if (((room && room.members) || []).length >= need) break;
       await sleep(300);
     }
-    if (((room && room.members) || []).length >= Number(args.minPlayers || 2)) {
+    if (((room && room.members) || []).length >= need) {
       client.startMatch();
       log('BOT', 'start dikirim');
     } else {

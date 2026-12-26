@@ -188,6 +188,7 @@ def run_bot(args):
         room = client.create_room(
             title=args.title, map_name=args.map, mode=args.mode,
             kills=args.kills, time_min=args.time_min,
+            ai=1 if args.ai else 0, enemies=args.ai or 4,
         )
         log("BOT", "room dibuat: %s (%s)" % (room.get("id"), room.get("title")))
     else:
@@ -213,6 +214,7 @@ def run_bot(args):
     # ---- tunggu match mulai ----
     if room_is_host(room, client.sid):
         log("BOT", "kita host. Menunggu pemain lain lalu kirim {t:'start'}...")
+        need = 1 if args.ai else (args.min_players or 2)
         deadline = time.time() + (args.wait_players or 20)
         started = False
         while time.time() < deadline:
@@ -221,10 +223,10 @@ def run_bot(args):
                     room = ev.get("room") or room
                 if ev.get("t") == "error":
                     log("BOT", "error: %s" % ev.get("text"))
-            if room_players(room) >= (args.min_players or 2):
+            if room_players(room) >= need:
                 break
             time.sleep(0.3)
-        if args.auto_start and room_players(room) >= (args.min_players or 2):
+        if args.auto_start and room_players(room) >= need:
             client.start_match()
             log("BOT", "start dikirim")
             started = True
@@ -368,6 +370,7 @@ def main(argv=None):
     ap.add_argument("--ts", default="", help="token Turnstile untuk --register")
     ap.add_argument("--room", default="auto", help="'auto' atau id room")
     ap.add_argument("--create", action="store_true", help="buat room sendiri")
+    ap.add_argument("--ai", type=int, default=0, help="room latihan AI: jumlah bot lawan (0 = room biasa)")
     ap.add_argument("--title", default="Dummy Bot Room")
     ap.add_argument("--map", default="Downtown")
     ap.add_argument("--mode", default="dm")
