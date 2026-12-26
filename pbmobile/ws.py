@@ -74,7 +74,8 @@ class WS:
             self.sock = ctx.wrap_socket(raw, server_hostname=host)
         else:
             self.sock = raw
-        self.sock.settimeout(None)
+        # selama handshake pakai timeout supaya tidak menggantung selamanya
+        self.sock.settimeout(self.timeout)
 
         key = base64.b64encode(os.urandom(16)).decode()
         origin = ("https://" if u.scheme == "wss" else "http://") + host
@@ -105,6 +106,7 @@ class WS:
         if " 101 " not in status:
             raise WSError("handshake gagal: " + status)
         self._buf = rest
+        self.sock.settimeout(None)
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
         return self
