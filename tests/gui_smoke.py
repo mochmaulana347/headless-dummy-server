@@ -53,9 +53,23 @@ def main():
     assert spec["main"]["gb"] is True, spec["main"]
     assert spec["main"]["user"] == "dmy123", spec["main"]
     assert [d["user"] for d in spec["dummies"]] == ["dmykorban"], spec["dummies"]
+    assert [d["side"] for d in spec["dummies"]] == ["enemy"], spec["dummies"]
+    assert spec["main"]["gb_enemies"] == 1 and spec["main"]["gb_teammates"] == 0, spec["main"]
     assert spec["main"]["mode"] == "kconf", spec["main"]
     assert spec["main"]["map"] == "Construction", spec["main"]
     assert spec["main"]["kills"] == 50 and spec["main"]["time_min"] == 5, spec["main"]
+    # GB 4v4: 1 utama + 3 teman vs 4 musuh (butuh 4 musuh + 3 teman)
+    for extra in ("dmyteman", "dmy3", "dmy4", "dmy5", "dmy6", "dmy7"):
+        app.store.upsert(extra, "pw" + extra, role="dummy", registered=True)
+    app.refresh_accounts()
+    app.preset_gb44()
+    app.update()
+    assert app.var_gb_enemies.get() == "4" and app.var_gb_teammates.get() == "3"
+    spec = app._bot_jobs()
+    assert spec and spec["kind"] == "gb", spec
+    sides = [d["side"] for d in spec["dummies"]]
+    assert sides == ["enemy"] * 4 + ["team"] * 3, sides
+    assert spec["main"]["gb_enemies"] == 4 and spec["main"]["gb_teammates"] == 3, spec["main"]
     # ganti mode room -> default kills/menit/map ikut menyesuaikan
     app.var_room_mode.set("bomb — Bomb")
     app._on_room_mode_change()

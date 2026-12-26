@@ -167,13 +167,25 @@ class TestProtocolHelpers(unittest.TestCase):
             store.upsert("belumdaftar", "pw", role=accounts.ROLE_DUMMY, registered=False)
             args = botmod.make_args(user="utama1", gb=True)
             lst = botmod._gb_dummy_list(args, store, "utama1", lambda *a: None)
-            self.assertEqual(sorted(x["user"] for x in lst), sorted([d1["id"], d2["id"]]))
+            # default: 1 musuh saja (1v1)
+            self.assertEqual([x["user"] for x in lst], [d1["id"]])
+            self.assertEqual([x["side"] for x in lst], ["enemy"])
             args.gb_max = 1
             self.assertEqual(len(botmod._gb_dummy_list(args, store, "utama1", lambda *a: None)), 1)
             args.gb_max = 0
+            args.gb_enemies = 2
+            lst = botmod._gb_dummy_list(args, store, "utama1", lambda *a: None)
+            self.assertEqual([x["user"] for x in lst], [d1["id"], d2["id"]])
+            self.assertEqual([x["side"] for x in lst], ["enemy", "enemy"])
+            args.gb_enemies = 1
+            args.gb_teammates = 1
+            lst = botmod._gb_dummy_list(args, store, "utama1", lambda *a: None)
+            self.assertEqual([x["side"] for x in lst], ["enemy", "team"])
+            args.gb_teammates = 0
             args.gb_dummies = "dmyx:pwx"
             lst2 = botmod._gb_dummy_list(args, store, "utama1", lambda *a: None)
-            self.assertEqual(lst2, [{"user": "dmyx", "password": "pwx", "device": None, "fp": None}])
+            self.assertEqual(lst2, [{"user": "dmyx", "password": "pwx", "device": None,
+                                     "fp": None, "side": "enemy"}])
 
     def test_battle_client_url_modes(self):
         b1 = protocol.BattleClient("wss://sgd.pbmobile.app/b1", "KUNCI", "sid1", "tok1", "nick",

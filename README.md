@@ -178,13 +178,15 @@ Alurnya:
      satu per satu.
    - **Mode bot** (pilih salah satu):
      - *GB (cari EXP)* — **room khusus akun kamu sendiri**: akun utama bikin
-       room terkunci (sandi acak 4 karakter) lalu semua akun dummy terdaftar
-       masuk ke room itu sebagai korban; akun utama yang menembak, dummy diam
-       lalu respawn otomatis. Tidak ada pemain random yang ikut. Semua akun
-       otomatis kirim PRONTO (ready) supaya host bisa start — server menolak
-       start sebelum tim lawan PRONTO. Default preset: Kill Confirmed 50 kill,
-       map Construction, 5 menit. Bisa dibatasi jumlah dummy (`Maks dummy GB`)
-       dan diatur kills/menit/mode/map room.
+       room terkunci (sandi acak 4 karakter), lalu akun-akun dummy masuk ke
+       room itu sesuai peran: **dummy musuh** (tim lawan, ditembak akun utama,
+       minimal 1) dan **dummy teman** (satu tim dengan akun utama, cuma pengisi
+       supaya syarat minimal pemain terpenuhi, misal mode yang wajib 4v4:
+       1 utama + 3 teman vs 4 musuh). Dummy diam lalu respawn otomatis, tidak
+       ada pemain random yang ikut. Semua akun otomatis kirim PRONTO (ready)
+       supaya host bisa start — server menolak start sebelum tim lawan PRONTO.
+       Default preset: Kill Confirmed 50 kill, map Construction, 5 menit,
+       1 musuh + 0 teman (1v1). Mode/map/kills/menit room bisa diatur.
      - *Room AI* — bot bikin room sendiri lalu main lawan N bot (tanpa nunggu
        pemain lain; paling gampang, langsung jalan).
      - *Room publik* — otomatis masuk room yang sedang menunggu.
@@ -192,10 +194,11 @@ Alurnya:
      - *Latihan akun baru* — partida 3 menit vs bot untuk membuka gerbang akun
        baru (setelah selesai `tr_st` jadi 0).
    - **Opsi**: jumlah bot lawan, lama bot (detik), map, mode main (dm/bomb),
-     kills, menit match, maks dummy GB, damage (kosong = otomatis dari senjata
-     akun), jeda hit, jarak maksimal, sisipkan headshot, dan nick (akun baru).
-   - Tombol **▶ Jalankan Bot** / **■ Stop** + preset cepat (`💰 GB cari EXP`,
-     `⚡ AI 4 bot 60s`, `🌐 Publik 60s`, `🎓 Latihan 3m`).
+     kills, menit match, dummy musuh (min 1), dummy teman (se tim utama),
+     damage (kosong = otomatis dari senjata akun), jeda hit, jarak maksimal,
+     sisipkan headshot, dan nick (akun baru).
+   - Tombol **▶ Jalankan Bot** / **■ Stop** + preset cepat (`💰 GB 1v1`,
+     `💰 GB 4v4`, `⚡ AI 60s`, `🌐 Publik`, `🎓 Latihan`).
    - Panel **Status bot**: progress bar countdown, jumlah Hit / Kill / bot host
      yang di-update live.
    - **Log interaktif**: berwarna per jenis pesan (kirim/terima protokol, hit,
@@ -295,8 +298,16 @@ random; dummy diambil dari akun dummy terdaftar di `accounts.json`):
 ```bash
 python -m pbmobile.bot --gb --user akun_utama --pass rahasia --seconds 300 \
     --map Downtown --kills 100 --time-min 15
+# 4v4: 1 utama + 3 dummy teman (se tim) vs 4 dummy musuh (butuh 7 dummy)
+python -m pbmobile.bot --gb --user akun_utama --pass rahasia \
+    --gb-enemies 4 --gb-teammates 3 --mode kconf --map Construction \
+    --kills 50 --time-min 5
 # atau tentukan dummy manual: --gb-dummies "dummy1:pass1,dummy2:pass2" --gb-max 2
 ```
+
+`--gb-enemies` = jumlah dummy musuh (tim lawan, ditembak utama, minimal 1),
+`--gb-teammates` = jumlah dummy teman (satu tim dengan akun utama, untuk
+memenuhi syarat minimal pemain seperti 4v4).
 
 Daftar akun baru dari CLI: `--register --email x@mailinator.com --ts <token>`.
 

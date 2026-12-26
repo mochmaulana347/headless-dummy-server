@@ -361,7 +361,6 @@ class App(tk.Tk):
         self.var_map = tk.StringVar(value="Construction")
         self.var_room_mode = tk.StringVar(value=MODE_LABELS[0])
         self.var_head = tk.BooleanVar(value=False)
-        self.var_gb_max = tk.StringVar(value="0")
 
         ttk.Label(optf, text="Jumlah bot lawan").grid(row=0, column=0, sticky="w")
         self.sp_ai = ttk.Spinbox(optf, from_=1, to=8, width=6, textvariable=self.var_ai)
@@ -395,13 +394,19 @@ class App(tk.Tk):
         self.ent_range.grid(row=3, column=2, sticky="w", pady=(0, 4))
         self.chk_head = ttk.Checkbutton(optf, text="Sisipkan headshot", variable=self.var_head)
         self.chk_head.grid(row=3, column=3, columnspan=2, sticky="w", pady=(0, 4))
-        ttk.Label(optf, text="Maks dummy GB (0 = semua)").grid(row=2, column=5, sticky="w")
-        self.sp_gb_max = ttk.Spinbox(optf, from_=0, to=12, width=6, textvariable=self.var_gb_max)
-        self.sp_gb_max.grid(row=3, column=5, sticky="w", pady=(0, 4))
-        ttk.Label(optf, text="GB: akun utama bikin room terkunci (sandi acak), semua akun dummy terdaftar masuk "
-                             "jadi korban — tidak ada pemain random.\n"
+        self.var_gb_enemies = tk.StringVar(value="1")
+        self.var_gb_teammates = tk.StringVar(value="0")
+        ttk.Label(optf, text="Dummy musuh (min 1)").grid(row=2, column=5, sticky="w")
+        self.sp_gb_enemies = ttk.Spinbox(optf, from_=1, to=8, width=6, textvariable=self.var_gb_enemies)
+        self.sp_gb_enemies.grid(row=3, column=5, sticky="w", pady=(0, 4))
+        ttk.Label(optf, text="Dummy teman (se tim utama)").grid(row=4, column=0, sticky="w")
+        self.sp_gb_teammates = ttk.Spinbox(optf, from_=0, to=7, width=6, textvariable=self.var_gb_teammates)
+        self.sp_gb_teammates.grid(row=4, column=1, sticky="w")
+        ttk.Label(optf, text="GB: akun utama bikin room terkunci (sandi acak), dummy masuk sesuai peran — "
+                             "musuh di tim lawan (dihitung kill-nya), teman di tim utama (buat penuhi syarat "
+                             "minimal pemain, mis. 4v4 = 3 teman + 4 musuh). Tidak ada pemain random.\n"
                              "Room AI/GB memakai map, mode, kills, menit. Latihan memakai durasi ±200 detik.",
-                  style="Dim.TLabel", justify="left").grid(row=4, column=0, columnspan=6, sticky="w", pady=(2, 0))
+                  style="Dim.TLabel", justify="left").grid(row=5, column=0, columnspan=6, sticky="w", pady=(2, 0))
 
         # --- tombol + preset ---
         actf = ttk.Frame(f)
@@ -412,10 +417,11 @@ class App(tk.Tk):
                                    state="disabled")
         self.btn_stop.pack(side="left", padx=8)
         ttk.Label(actf, text="Preset cepat:", style="Dim.TLabel").pack(side="left", padx=(16, 6))
-        ttk.Button(actf, text="💰 GB cari EXP", command=self.preset_gb).pack(side="left", padx=3)
-        ttk.Button(actf, text="⚡ AI 4 bot 60s", command=self.preset_ai).pack(side="left", padx=3)
-        ttk.Button(actf, text="🌐 Publik 60s", command=self.preset_public).pack(side="left", padx=3)
-        ttk.Button(actf, text="🎓 Latihan 3m", command=self.preset_training).pack(side="left", padx=3)
+        ttk.Button(actf, text="💰 GB 1v1", command=self.preset_gb).pack(side="left", padx=3)
+        ttk.Button(actf, text="💰 GB 4v4", command=self.preset_gb44).pack(side="left", padx=3)
+        ttk.Button(actf, text="⚡ AI 60s", command=self.preset_ai).pack(side="left", padx=3)
+        ttk.Button(actf, text="🌐 Publik", command=self.preset_public).pack(side="left", padx=3)
+        ttk.Button(actf, text="🎓 Latihan", command=self.preset_training).pack(side="left", padx=3)
 
         # --- status live ---
         statf = ttk.LabelFrame(f, text="Status bot", padding=8)
@@ -953,13 +959,15 @@ class App(tk.Tk):
     def _update_bot_mode(self):
         mode = self.var_bot_mode.get()
         is_ai = mode == "ai"
+        is_gb = mode == "gb"
         room_opts = mode in ("ai", "gb")
         self.sp_ai.configure(state="normal" if is_ai else "disabled")
         for w in (self.sp_kills, self.sp_minutes):
             w.configure(state="normal" if room_opts else "disabled")
         for w in (self.cmb_map, self.cmb_room_mode):
             w.configure(state="readonly" if room_opts else "disabled")
-        self.sp_gb_max.configure(state="normal" if mode == "gb" else "disabled")
+        for w in (self.sp_gb_enemies, self.sp_gb_teammates):
+            w.configure(state="normal" if is_gb else "disabled")
         self.ent_bot_room.configure(state="normal" if mode == "room" else "disabled")
 
     def _on_pick_bot_account(self, _ev=None):
@@ -987,13 +995,22 @@ class App(tk.Tk):
             self.var_map.set(m["def"])
 
     def preset_gb(self):
-        # default seperti farm GB: Kill Confirmed 50 kill, Construction, 5 menit
+        # default seperti farm GB: Kill Confirmed 50 kill, Construction, 5 menit, 1v1
         self.var_bot_mode.set("gb")
         self.var_room_mode.set("kconf — Kill Confirmed")
         self.var_kills.set("50")
         self.var_minutes.set("5")
         self.var_map.set("Construction")
         self.var_seconds.set("300")
+        self.var_gb_enemies.set("1")
+        self.var_gb_teammates.set("0")
+        self._update_bot_mode()
+
+    def preset_gb44(self):
+        # 4v4: 1 utama + 3 teman vs 4 musuh (butuh 7 akun dummy terdaftar)
+        self.preset_gb()
+        self.var_gb_enemies.set("4")
+        self.var_gb_teammates.set("3")
         self._update_bot_mode()
 
     def preset_ai(self):
@@ -1090,21 +1107,34 @@ class App(tk.Tk):
             if ro is None:
                 return None
             kills, minutes = ro
-            dummies = self._registered_dummies(exclude=user)
+            avail = self._registered_dummies(exclude=user)
             try:
-                gb_max = max(0, int(self.var_gb_max.get() or "0"))
+                n_enemy = max(1, int(self.var_gb_enemies.get() or "1"))
             except Exception:
-                gb_max = 0
-            if gb_max:
-                dummies = dummies[:gb_max]
-            if not dummies:
+                n_enemy = 1
+            try:
+                n_team = max(0, int(self.var_gb_teammates.get() or "0"))
+            except Exception:
+                n_team = 0
+            if len(avail) < n_enemy:
                 messagebox.showinfo(
-                    "GB", "Belum ada akun dummy terdaftar untuk jadi korban.\n"
-                          "Buat + daftar akun dummy dulu di tab 'Akun Dummy'.")
+                    "GB", "Butuh minimal %d akun dummy musuh (tim lawan), tersedia %d.\n"
+                          "Buat + daftar akun dummy dulu di tab 'Akun Dummy'."
+                          % (n_enemy, len(avail)))
                 return None
+            picked = avail[:n_enemy + n_team]
+            dummies = []
+            for i, d in enumerate(picked):
+                dd = dict(d)
+                dd["side"] = "enemy" if i < n_enemy else "team"
+                dummies.append(dd)
+            if len(picked) < n_enemy + n_team:
+                self._append_log("SYS", "dummy tersedia %d, diminta %d musuh + %d teman (pakai yang ada)"
+                                 % (len(avail), n_enemy, n_team))
             main_kw = dict(kw)
             main_kw.update(
-                user=user, password=pw, gb=True, gb_max=gb_max,
+                user=user, password=pw, gb=True, gb_max=0,
+                gb_enemies=n_enemy, gb_teammates=n_team,
                 title="GB EXP", map=self.var_map.get(), mode=mode_id(self.var_room_mode.get()),
                 kills=kills, time_min=minutes,
                 training_seconds=max(200.0, seconds),

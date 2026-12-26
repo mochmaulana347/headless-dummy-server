@@ -38,7 +38,7 @@ def make_args(**kw):
         range=80.0, head=False, weapon=103004, platform="pc", state_interval=0.05,
         wait_players=15.0, min_players=2, wait_start=180.0, auto_start=True,
         accounts=None, training_seconds=200.0, skip_training=False, training_only=False,
-        gb=False, gb_dummies="", gb_max=0, gb_pw=None,
+        gb=False, gb_dummies="", gb_max=0, gb_pw=None, gb_enemies=1, gb_teammates=0,
     )
     for k, v in kw.items():
         defaults[k] = v
@@ -513,8 +513,9 @@ def _connect_login(cred, platform, emit, stop_event=None, attempts=3):
 
 
 def _gb_dummy_list(args, store, main_user, emit):
-    """Daftar akun dummy korban untuk mode GB."""
-    out = []
+    """Daftar akun dummy untuk GB, sudah dibagi peran: musuh (tim lawan) atau
+    teman (satu tim dengan akun utama, buat penuhi syarat minimal pemain)."""
+    cands = []
     if getattr(args, "gb_dummies", ""):
         for item in str(args.gb_dummies).split(","):
             item = item.strip()
@@ -522,7 +523,7 @@ def _gb_dummy_list(args, store, main_user, emit):
                 continue
             login, _, pw = item.partition(":")
             acc = store.find(login) or {}
-            out.append({
+            cands.append({
                 "user": login, "password": pw or acc.get("password") or "",
                 "device": acc.get("device") or None, "fp": acc.get("fp") or None,
             })
@@ -532,21 +533,34 @@ def _gb_dummy_list(args, store, main_user, emit):
                 continue
             if acc.get("id") == main_user:
                 continue
-            out.append({
+            cands.append({
                 "user": acc["id"], "password": acc.get("password") or "",
                 "device": acc.get("device") or None, "fp": acc.get("fp") or None,
             })
-    maxn = int(getattr(args, "gb_max", 0) or 0)
-    if maxn > 0:
-        out = out[:maxn]
+    # buang duplikat
     seen = set()
     uniq = []
-    for d in out:
+    for d in cands:
         if d["user"] in seen:
             continue
         seen.add(d["user"])
         uniq.append(d)
-    return uniq
+    cands = uniq
+    maxn = int(getattr(args, "gb_max", 0) or 0)
+    if maxn > 0:
+        cands = cands[:maxn]
+    n_enemy = max(1, int(getattr(args, "gb_enemies", 1) or 1))
+    n_team = max(0, int(getattr(args, "gb_teammates", 0) or 0))
+    if len(cands) < n_enemy + n_team:
+        emit("BOT", "dummy tersedia %d, diminta %d musuh + %d teman (pakai yang ada)"
+             % (len(cands), n_enemy, n_team))
+    enemies = cands[:n_enemy]
+    team = cands[n_enemy:n_enemy + n_team]
+    for d in enemies:
+        d["side"] = "enemy"
+    for d in team:
+        d["side"] = "team"
+    return enemies + team
 
 
 def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
@@ -600,7 +614,22 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
     if not dummies:
         emit("BOT", "GB tidak punya akun dummy korban. Buat/daftar akun dummy dulu di GUI.")
         return 1
-    emit("BOT", "GB: utama=%s | dummy=%s" % (main_login, ", ".join(d["user"] for d in dummies)))
+    for d in dummies:
+        if d.get("side") not in ("enemy", "team"):
+            d["side"] = "enemy"
+    enemies = [d for d in dummies if d["side"] == "enemy"]
+    teams = [d for d in dummies if d["side"] == "team"]
+    if not enemies and teams:
+        moved = teams.pop()
+        moved["side"] = "enemy"
+        enemies.append(moved)
+    if not enemies:
+        emit("BOT", "GB butuh minimal 1 akun dummy musuh (tim lawan).")
+        return 1
+    emit("BOT", "GB: utama=%s | musuh=%s | teman=%s" % (
+        main_login,
+        ", ".join(d["user"] for d in enemies) or "-",
+        ", ".join(d["user"] for d in teams) or "-"))
     report(True, phase="login", account=main_login, message="cek akun")
 
     creds = [main_cred] + dummies
@@ -668,6 +697,7 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
         room = main_c.create_room(
             title=args.title or "GB EXP", map_name=args.map, mode=args.mode,
             kills=args.kills, time_min=args.time_min, ai=0, pw=room_pw or "",
+            balance=0 if teams else 1,
         )
         room_id = room.get("id")
         if not room_id:
@@ -691,6 +721,47 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
         if not joined:
             emit("BOT", "tidak ada dummy yang berhasil masuk room")
             return 4
+
+        # atur tim: dummy 'teman' masuk tim akun utama, dummy 'musuh' di tim lawan
+        for ev in main_c.poll():
+            if ev.get("t") == "room":
+                room = ev.get("room") or room
+        main_team = 0
+        for m in (room or {}).get("members") or []:
+            if str(m.get("id")) == str(main_c.sid):
+                main_team = int(m.get("team") or 0)
+        want_team = {}
+        for d in joined:
+            want_team[d["user"]] = main_team if d.get("side") == "team" else 1 - main_team
+        for d in joined:
+            c = hosts.get(d["user"])
+            if c is None:
+                continue
+            acct_d = c.acct or {}
+            equip = acct_d.get("equip") or {}
+            tgt = want_team[d["user"]]
+            ch = (equip.get("red") if tgt == 0 else equip.get("blue")) or (
+                "redbulls" if tgt == 0 else "acidpol")
+            c.drain(("room",))
+            c._send({"t": "set", "team": tgt, "chara": ch})
+            time.sleep(0.25)
+        time.sleep(0.5)
+        for ev in main_c.poll():
+            if ev.get("t") == "room":
+                room = ev.get("room") or room
+        got_team = {}
+        for m in (room or {}).get("members") or []:
+            got_team[str(m.get("id"))] = int(m.get("team") or 0)
+        for d in joined:
+            c = hosts.get(d["user"])
+            cur = got_team.get(str(c.sid)) if c is not None else None
+            if cur != want_team[d["user"]]:
+                emit("BOT", "peringatan: tim %s belum sesuai (server=%s, mau=%s)"
+                     % (d["user"], cur, want_team[d["user"]]))
+        emit("BOT", "tim diatur: utama=tim%d | musuh=%s | teman=%s" % (
+            main_team,
+            ", ".join(d["user"] for d in joined if d.get("side") != "team") or "-",
+            ", ".join(d["user"] for d in joined if d.get("side") == "team") or "-"))
 
         # 4) tunggu semua anggota masuk, lalu semua PRONTO (ready) dan host start.
         #    Server minta pemain tim lain PRONTO dulu sebelum match bisa dimulai.
@@ -786,6 +857,8 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
         main_acct = main_b.acct or main_acc
         weapon = weapon_item(main_acct) or args.weapon
         dmg = args.dmg if args.dmg is not None else weapon_damage(main_acct)
+        enemy_names = {d["user"] for d in enemies if d["user"] in battles}
+        team_names = {d["user"] for d in teams if d["user"] in battles}
         dummy_ids = {}
         for uname, tb in battles.items():
             if uname == main_login:
@@ -793,12 +866,15 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                 continue
             acct_d = tb.acct or {}
             tb.weapon = weapon_item(acct_d) or 103004
-            dummy_ids[uname] = str(tb.sid)
+            if uname in enemy_names:
+                dummy_ids[uname] = str(tb.sid)
         if not dummy_ids:
-            emit("BOT", "tidak ada dummy di match")
+            emit("BOT", "tidak ada dummy musuh di match")
             return 6
-        emit("BOT", "GB mulai! utama=%s nembak dummy %s (dmg=%s, delay=%ss, %ss)"
-             % (main_id, ", ".join("%s=%s" % (u, i) for u, i in dummy_ids.items()),
+        emit("BOT", "GB mulai! utama=%s | musuh=%s | teman=%s (dmg=%s, delay=%ss, %ss)"
+             % (main_id,
+                ", ".join("%s=%s" % (u, i) for u, i in dummy_ids.items()),
+                ", ".join(u for u in team_names) or "-",
                 dmg, args.delay, args.seconds))
         report(True, phase="match", account=main_login, message="GB jalan",
                shots=0, kills=0, remaining=float(args.seconds), total=float(args.seconds))
@@ -1032,6 +1108,10 @@ def main(argv=None):
                     help="daftar dummy manual untuk GB: id1:pass1,id2:pass2")
     ap.add_argument("--gb-max", dest="gb_max", type=int, default=0,
                     help="batas jumlah dummy GB (0 = semua dummy terdaftar)")
+    ap.add_argument("--gb-enemies", dest="gb_enemies", type=int, default=1,
+                    help="jumlah dummy yang jadi musuh (tim lawan, minimal 1)")
+    ap.add_argument("--gb-teammates", dest="gb_teammates", type=int, default=0,
+                    help="jumlah dummy yang jadi teman satu tim dengan akun utama (isi 4v4, dll)")
     args = ap.parse_args(argv)
     try:
         if args.gb:
