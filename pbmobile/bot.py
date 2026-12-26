@@ -144,6 +144,9 @@ def run_bot(args):
     tr = client.training_status()
     log("BOT", "status latihan akun (tr_st) = %s" % tr)
     if tr in (1, 2) and not args.skip_training:
+        edge = client.edge
+        dev, fpv = client.device, client.fp
+        sid0, tok0 = client.sid, client.tok
         log("BOT", "akun baru: jalankan partida latihan 3 menit dulu (tr_go)...")
         client.drain(("room", "start", "battle", "error"))
         client.start_training()
@@ -152,25 +155,31 @@ def run_bot(args):
         except Exception as exc:
             log("BOT", "latihan tidak mulai: %s" % exc)
         else:
-            tb = BattleClient(tr_url, tr_key, client.sid, client.tok, user,
-                              device=client.device, fp=client.fp,
-                              platform=args.platform, log=log, edge=client.edge)
+            client.close()
+            time.sleep(0.3)
+            tb = BattleClient(tr_url, tr_key, sid0, tok0, user,
+                              device=dev, fp=fpv,
+                              platform=args.platform, log=log, edge=edge)
             try:
                 tb.connect()
                 tb.weapon = weapon
                 log("BOT", "latihan mulai; main %ss (boleh --skip-training untuk lewat)"
                     % args.training_seconds)
-                run_match(tb, str(tb.sid), weapon, dmg, args, args.training_seconds)
+                shots, kills = run_match(tb, str(tb.sid), weapon, dmg, args, args.training_seconds)
+                log("BOT", "latihan selesai: %d hit, ~%d kill" % (shots, kills))
                 tb.close()
             except Exception as exc:
                 log("BOT", "latihan gagal: %s" % exc)
             time.sleep(1.0)
-            log("BOT", "status latihan sekarang (tr_st) = %s" % client.training_status())
+            # sambung ulang lobby (sesi baru) untuk cek gerbang latihan & lanjut room
+            client = PMClient(device=dev, fp=fpv, platform=args.platform, log=log)
             try:
-                client.leave_room()
-            except Exception:
-                pass
-            client.drain()
+                client.connect_lobby(edge)
+                client.login(user, password)
+                log("BOT", "status latihan sekarang (tr_st) = %s" % client.training_status())
+            except Exception as exc:
+                log("BOT", "gagal login ulang setelah latihan: %s" % exc)
+                return 7
 
     # ---- lobby: pilih / buat room ----
     client.drain()

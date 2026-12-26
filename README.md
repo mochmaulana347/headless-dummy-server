@@ -29,59 +29,113 @@ Tidak — kecuali satu hal: **captcha pendaftaran akun baru**.
 | File | Fungsi |
 | --- | --- |
 | `pbmobile/gui.py` | GUI Tkinter: login manual, pilih akun utama/dummy, buat akun dummy (email otomatis) |
-| `pbmobile/protocol.py` | Protokol pbmobile.ch: lobby, login/daftar, room, battle, frame biner `st`, paket `hit` |
+| `pbmobile/protocol.py` | Protokol pbmobile.ch: lobby, login/daftar, room, latihan, battle, frame biner `st`, paket `hit` |
 | `pbmobile/ws.py` | WebSocket `wss://` minimal (RFC 6455) tanpa library luar |
 | `pbmobile/accounts.py` | Penyimpanan akun (`accounts.json`, sudah di-gitignore) + generator ID/email/password dummy |
 | `pbmobile/captcha.py` | Ambil token Cloudflare Turnstile pakai Playwright (opsional) |
-| `pbmobile/bot.py` | Bot headless Python: login → masuk room → nembak |
+| `pbmobile/bot.py` | Bot headless Python: login → latihan akun baru → masuk room → nembak |
 | `bot.js` | Bot headless Node 22 (tanpa npm install), versi JS dari `pbmobile/bot.py` |
 | `tests/test_protocol.py` | Self-test tanpa jaringan |
+| `tests/live_check.py`, `tests/live_account.py` | Cek live ke pbmobile.ch (butuh internet) |
+| `tests/capture_ws.py` | Penangkap frame WebSocket browser asli (Playwright) |
 
-## Yang sudah dicek dari pbmobile.ch
+## Protokol pbmobile.ch (terverifikasi live)
 
-- **Lobby**: `wss://pbmobile.ch/ws` (JSON). Server kirim `{"t":"pg","s":...}`
-  tiap 2 detik, client wajib balas `{"t":"po","s":...}`.
-- **Login**: `{"t":"hello","login":"ID","pw":"PASS","nick":"ID","plat":"pc","dev":"<uuid>","fp":"<hash>.<len>","sts":1,"bin":1,"bv":"34b79e0741","register":false}`
-  → `{"t":"welcome","sid":"...","tok":"...","acct":{...}}` atau
-  `{"t":"authfail","text":"..."}`. Login tidak perlu captcha.
-- **Daftar akun**: pesan yang sama dengan `register:true` + `email` + `ts`
-  (token Cloudflare Turnstile). Kalau `ts` kosong/asal, server jawab
-  `{"t":"authfail","text":"Confirme o captcha...","ts":1}`.
-  Email cuma disimpan untuk reset password — **tidak ada verifikasi email**,
-  jadi format email valid apa pun bisa dipakai berkali-kali.
-- **Room**: `{"t":"rooms"}` → `{"t":"rooms","list":[...]}`,
+Semua di bawah ini dicek langsung ke server: login pakai akun dummy asli, room,
+latihan, `hit` (server membalas `hp`), sampai frame WebSocket browser asli
+ditangkap lewat Playwright.
+
+### 1. Lobby — `wss://pbmobile.ch/ws`
+
+- Server kirim `{"t":"pg","s":<detik>}` tiap 2 detik; balas `{"t":"po","s":<sama>}`.
+- Login:
+  ```json
+  {"t":"hello","login":"ID","pw":"PASS","nick":"ID","plat":"pc","cross":false,
+   "dev":"<uuid>","fp":"<hex>.<len>","sts":1,"bin":1,"bv":"34b79e0741","register":false}
+  ```
+  → `{"t":"welcome","bin":1,"sid":"...","tok":"...","edge":"wss://brl.pbmobile.ch/ws","acct":{...}}`
+  atau `{"t":"authfail","text":"...","ts":1?}`.
+- Daftar akun: paket sama dengan `register:true` + `email` + `ts` (token
+  Cloudflare Turnstile). Tanpa token valid server jawab
+  `{"t":"authfail","text":"Confirme o captcha...","ts":1}`. Email tidak
+  diverifikasi.
+- `acct` berisi `login,name,needNick,needEmail,gold,cash,owned,equip,stats,items,...`.
+  `equip` berisi nama senjata: `{"1":"k2","2":"k5","3":"m7","4":"k400",
+  "5":"508001","red":"redbulls","blue":"acidpol"}`. Item id-nya ada di tabel
+  `WEAPONS` (`k2`→103004 dmg 27, `m4a1`→103060 dmg 26, `ak47`→103119 dmg 33,
+  `k5`→202003 dmg 17, `m7`→301001 dmg 60, `k400`→407001 dmg 90).
+- Akun baru: `acct.needNick=true`. Pilih nick:
+  `{"t":"nickcheck","nick":"X","req":1}` → `{"t":"nickcheck","req":1,"nick":"X","err":null}`,
+  lalu `{"t":"setnick","nick":"X","req":2}` → `{"t":"acct","acct":{...,"needNick":false}}`.
+  Balasan call dicocokkan lewat `req`, bukan lewat `t`.
+- Akun baru kena gerbang latihan: `{"t":"tr_st","k":[],"req":3}` → `{"tr":1}`
+  (1 = wajib latihan 3 menit, 2 = verifikasi, 0/3 = bebas). Mulai latihan:
+  ```json
+  {"t":"tr_go","n":"<nonce 12 hex>","k":[]}
+  {"t":"jserr","where":"tr","msg":"sem integrity aimbot <nonce>"}
+  ```
+  Server lalu otomatis membuat room `"Treino"` (`ai:true, enemies:4, time:3
+  menit`) dan mengirim `{"t":"room",...}` + `{"t":"start","room":<id>}`.
+  Setelah latihan selesai sampai waktunya habis, `tr_st` jadi `0` dan semua room
+  terbuka.
+- Room: `{"t":"rooms"}` → `{"t":"rooms","list":[...]}`,
   `{"t":"create","room":{title,pw,mode,kills,time,map,random,lock,obs,joinBlock,balance,ai,sp}}`,
   `{"t":"join","id":<id>}`, `{"t":"set","ready":true}`, `{"t":"start"}` (host),
-  `{"t":"leave"}`. Server membalas `{"t":"room","room":{...}}` tiap ada perubahan.
-- **Match**: server mengirim `{"t":"start","room":{...},"battle":{"u":"wss://.../bN","k":"<kunci>"}}`.
-  Client connect ke `battle.u + "?k=" + battle.k`, lalu kirim
-  `{"t":"hello"|"resume","sid":...,"tok":...,"bk":"<kunci>",...}`, dapat `welcome`,
-  lalu kirim `{"t":"loaded"}`.
-- **Posisi pemain** (`st`): frame **biner** (format di `protocol.py: encode_st` /
-  `decode_st`), dikirim rutin sekitar 20x per detik berisi `[id, posisi xyz, yaw,
-  pitch, flag crouch/ground/run, mv, id senjata]`.
-- **Nembak** (`hit`): paket JSON client-authoritative:
-  `{"t":"hit","target":"<id lawan>","from":"<sid kita>","dmg":26,"head":false,"helm":0,"w":103004,"pt":0}`.
-- Pesan lain di match: `loaded`, `ingame`, `spawnme` (respawn setelah mati),
-  `arm`/`disarm` (tanam/defuse bom), `kcskip`, `fx`, `chat`, `leavegame`,
-  `inp` (`tc`/`kb`/`ms` = hitungan input manusia, dikirim tiap 60 detik).
-- **Versi & UA**: server menolak `User-Agent` kosong/terlalu tua
-  (`"Navegador desatualizado: atualize o Chrome"`) dan `bv` yang tidak cocok
-  (`"Seu jogo está desatualizado"`). Client ini mengirim UA Chrome modern +
-  `Origin` + `Accept-Language`, dan `bv` `34b79e0741` (lobby) / `0bb650b163`
-  (battle) yang diambil dari `net.js` dan `bundle.js` pbmobile.ch. Kalau situs
-  update dan server bilang "jogo desatualizado", ambil ulang:
-  `curl https://pbmobile.ch/static/game/net.js | grep -o 'bv:"[0-9a-f]*"'`
-  lalu ganti `BUILD_LOBBY` / `BUILD_BATTLE` di `pbmobile/protocol.py` dan `bot.js`.
-- **Login tidak perlu captcha**; daftar akun perlu token Turnstile.
-- Server membalas `authfail` dengan teks Portugal: `"ID ou senha incorretos."`
-  (kredensial salah), `"Confirme o captcha"` (`ts:1`), `"Acesso bloqueado:
-  hack detectado neste aparelho."` (device/fingerprint kena flag), atau pesan
-  versi di atas. `pbmobile.bot` / GUI menampilkan pesan ini apa adanya.
-- Anti-cheat: client web mengirim `jserr` (error JS, overlay asing), `q9`,
-  `inp`, dan server klaim memeriksa tiap tiro/gerakan. Client headless tidak
-  kena deteksi overlay DOM karena tidak punya DOM — tetap saja, patuhi aturan
-  di bagian "Cara nembak" supaya tidak dicurigai.
+  `{"t":"leave"}`. Server kirim `{"t":"room","room":{...}}` saat room berubah.
+
+### 2. Match — `start`, `ingame`, `game`, `loaded`
+
+- Setelah `start`, client pindah ke halaman game:
+  - kalau server kirim alamat battle (`battle.u`/`battle.k` atau pesan
+    `{"t":"battle","battle":{"u":"wss://.../bN","k":"..."}}`), konek ke
+    `battle.u + "?k=" + k`, lalu hello/resume dengan `"bk":"<k>"`;
+  - kalau tidak (room latihan), konek ke `edge` dari `welcome`
+    (mis. `wss://brl.pbmobile.ch/ws`) dengan `"bv":"0bb650b163"`.
+- Paket resume game: `{"t":"resume","sid":"...","tok":"...","nick":"...","bk":"...(opsional)","plat":"pc","cross":false,"dev":"...","fp":"...","sts":1,"bin":1,"bv":"0bb650b163"}`.
+- Setelah `welcome`: kirim `{"t":"ingame"}` → server balas:
+  ```json
+  {"t":"game","game":{"map":"Luxville","kills":60,"time":3,"start":...,"ends":...,
+   "waiting":0,"waitOf":0,"score":[0,0],"host":"<sid host>",
+   "ents":[{"id":"<sid>","name":"...","plat":"pc","team":0,"chara":"redbulls",
+            "weapon":"k2","kit":["k5","m7","k400","508001"],"bot":false,"hp":100,...},
+           {"id":"b10","name":"Tiger","team":1,"chara":"acidpol","weapon":"ak47",
+            "bot":true,"owner":"<sid host>","hp":100,...}]},
+   "you":"<sid>","now":<detik server>}
+  ```
+  Di room AI/latihan, bot punya `"bot":true,"owner":"<sid host>"` dan
+  **disimulasikan host**: client host yang mengirim state `st` untuk bot-botnya.
+- Kirim `{"t":"loaded"}` setelah siap, lalu selama match:
+  - `st` biner ~20 Hz untuk diri sendiri + bot milik host;
+  - `{"t":"jserr","where":"q8","msg":"<16 hex>"}` tiap ±1 detik (checksum client web);
+  - `{"t":"inp","tc":..,"kb":..,"ms":..}` tiap ±60 detik.
+- `st` client→server: `[1][float64 ts epoch-ms][uint8 jumlah][entitas...]`.
+  `st` server→client: `[1][len][id pengirim][float64 ts][uint8 jumlah][entitas...]`.
+  Tiap entitas: `[len id][id][float32 x,y,z,yaw,pitch]`
+  `[flag: 1=crouch, 2=ground, 4=run][int8 mvx*100][int8 mvz*100]`
+  `[1 + uint32 item senjata | 0 + len + teks]`.
+- **Nembak**: `{"t":"hit","target":"<id>","from":"<sid>","dmg":27,"head":false,"helm":0,"w":103004,"pt":0}`
+  → server menerapkan damage dan membalas `{"t":"hp","id":"<target>","hp":73.0,"from":"<sid>","helm":false}`
+  (terbukti di tes live: bot 100 → 73 untuk 1 hit K-2).
+- Match berakhir di waktu `game.ends` (jam server bisa beda dari jam lokal —
+  hitung sisa waktu dari `now` di pesan `game`). Setelah selesai: `leavegame`.
+
+### 3. Versi, UA, anti-cheat
+
+- Server menolak UA kosong/tua (`"Navegador desatualizado: atualize o Chrome"`)
+  dan `bv` yang salah (`"Seu jogo está desatualizado"`). Client ini mengirim UA
+  Chrome modern + `Origin: https://pbmobile.ch` + `Accept-Language`, dan `bv`
+  dari `net.js` (`34b79e0741`) / `bundle.js` (`0bb650b163`). Kalau situs update,
+  ambil ulang:
+  `curl -s https://pbmobile.ch/static/game/net.js | grep -o 'bv:"[0-9a-f]*"'`
+  lalu ganti `BUILD_LOBBY`/`BUILD_BATTLE` di `pbmobile/protocol.py` dan `bot.js`.
+- Teks `authfail`: `"ID ou senha incorretos."`, `"Confirme o captcha"`,
+  `"Acesso bloqueado: hack detectado neste aparelho."` (device/fingerprint
+  kena flag), dan pesan versi di atas.
+- Server membatasi koneksi beruntun cepat dari satu IP (bisa membalas
+  "desatualizado" walau `bv` benar) — tunggu sebentar lalu coba lagi.
+- Anti-cheat client web: `jserr` (`q8` checksum, `ovl` overlay asing, `pv`,
+  `perf`), `q9`, `inp`. Client headless tidak punya DOM/overlay jadi aman dari
+  deteksi overlay — tetap patuhi aturan di bawah.
 
 ## Cara pakai GUI Python
 
@@ -96,9 +150,9 @@ Alurnya:
 
 1. **Tab Login** — isi ID + password, pilih peran **Akun utama** atau **Dummy**,
    lalu klik *Login ke pbmobile.ch*. Kalau berhasil, data akun (gold, cash, rank,
-   item senjata) muncul dan akun tersimpan di `accounts.json` dengan perannya.
-   Kalau peran utama dipilih, akun utama sebelumnya otomatis turun jadi dummy
-   (utama cuma satu).
+   senjata) muncul dan akun tersimpan di `accounts.json` dengan perannya. Kalau
+   peran utama dipilih, akun utama sebelumnya otomatis turun jadi dummy (utama
+   cuma satu). Tombol *Atur nick* untuk akun baru yang belum punya nick.
 2. **Tab Akun Dummy (auto email)** — klik *Generate kredensial dummy* untuk
    membuat ID `dmy` + email acak + password tanpa verifikasi. Isi jumlah dulu
    kalau mau bikin banyak sekaligus (1–100).
@@ -114,77 +168,45 @@ Alurnya:
    jadikan dummy, salin ID+password, atau hapus. Akun dummy yang belum terdaftar
    ditandai "belum".
 
+Catatan penting untuk akun dummy baru: setelah daftar, server minta
+1) pilih nick (`setnick`), dan 2) selesaikan **partida latihan 3 menit** vs bot
+sebelum semua room terbuka. Bot headless (`pbmobile/bot.py` / `bot.js`) sudah
+melakukan keduanya otomatis.
+
 ## Cara nembak (intruksi paket)
 
 Pakai `pbmobile/bot.py`, `bot.js`, atau tulis client sendiri. Urutannya:
 
-1. **Login ke lobby** `wss://pbmobile.ch/ws`
+1. **Login ke lobby** `wss://pbmobile.ch/ws` (lihat paket `hello` di atas).
+   Tunggu `welcome`: simpan `sid`, `tok`, dan `edge`. Balas `pg` dengan `po`.
+2. **Akun baru**: `nickcheck` + `setnick`, lalu `tr_st`; kalau `tr` = 1/2 kirim
+   `tr_go` (+ `jserr where:tr`) dan mainkan match latihan 3 menit (langkah 3-6;
+   kirim `st` untuk diri sendiri + bot milik host) sampai `ends` lewat.
+3. **Masuk room**: `{"t":"rooms"}` → pilih room (utamakan `state:"Esperando"`,
+   `pw:false`, `players < 15`), `{"t":"join","id":<id>}`; atau `{"t":"create","room":{...}}`.
+   Host mengirim `{"t":"start"}` kalau pemain cukup.
+4. **Tunggu `start`**, lalu konek ke `edge` (atau `battle.u` kalau ada) dengan
+   `resume` + `sid`/`tok`/`bv` bundle. Kirim `{"t":"ingame"}` → terima `game`.
+   Kirim `{"t":"loaded"}`.
+5. **Kirim posisi** `st` biner ~20 Hz (format di atas). Sertakan bot milik host
+   (`game.ents` yang `bot:true, owner:<sid kita>`) di frame yang sama.
+6. **Nembak** — pakai id target dari `game.ents`/`st`:
    ```json
-   {"t":"hello","login":"dmy123456","pw":"rahasia","nick":"dmy123456","plat":"pc","cross":false,"dev":"<uuid>","fp":"<hex>.<len>","sts":1,"bin":1,"bv":"34b79e0741","register":false}
+   {"t":"hit","target":"b11","from":"<sid>","dmg":27,"head":false,"helm":0,"w":103004,"pt":0}
    ```
-   Tunggu `welcome` (simpan `sid` dan `tok`; `sid` = id entitas kita di match).
-   Selalu balas `{"t":"pg","s":N}` dengan `{"t":"po","s":N}`.
-
-2. **Masuk room**
-   ```json
-   {"t":"rooms"}
-   ```
-   Pilih room yang `pw`-nya kosong dan belum penuh, lalu:
-   ```json
-   {"t":"join","id":123}
-   ```
-   atau bikin sendiri:
-   ```json
-   {"t":"create","room":{"title":"Dummy Bot Room","pw":"","mode":"dm","kills":20,"time":10,"map":"Downtown","random":false,"lock":{"p":true,"s":true,"m":true,"t":true,"rpg":false},"obs":{"tp":false,"fc":false,"en":false,"hp":false},"joinBlock":false,"balance":1,"ai":0,"sp":""}}
-   ```
-   Host mengirim `{"t":"start"}` kalau pemain sudah cukup (minimal 2).
-
-3. **Tunggu match** — server mengirim
-   ```json
-   {"t":"start","room":{...},"battle":{"u":"wss://sgd.pbmobile.app/b1","k":"<kunci>"}}
-   ```
-
-4. **Connect ke battle** `battle.u + "?k=" + encodeURIComponent(battle.k)`, kirim:
-   ```json
-   {"t":"resume","sid":"<sid>","tok":"<tok>","bk":"<kunci>","nick":"dmy123456","plat":"pc","dev":"<uuid>","fp":"<hex>.<len>","sts":1,"bin":1,"bv":"0bb650b163"}
-   ```
-   Setelah `welcome`, kirim `{"t":"loaded"}`. Server lalu kirim `go`, `round`,
-   `st` biner, `spawn`, `kill`, dst.
-
-5. **Kirim posisi** (biner `st`, ~20 Hz, pemain berdiri di posisi lalu):
-   ```
-   01                                  # versi
-   <float64 LE ts epoch ms>            # waktu (naik terus)
-   01                                  # jumlah entitas
-   <uint8 len><id>                     # sid kita
-   <float32 x, y, z, yaw, pitch>       # posisi & arah
-   <uint8 flag>                        # 1=crouch, 2=ground, 4=run
-   <int8 mv.x*100><int8 mv.z*100>      # gerakan
-   <uint8 1><uint32 item senjata>      # atau <uint8 0><uint8 len><teks>
-   ```
-
-6. **Nembak** — saat ada entitas lain di `st` (jarak wajar, misal ≤ 80 m),
-   kirim:
-   ```json
-   {"t":"hit","target":"<id lawan>","from":"<sid kita>","dmg":26,"head":false,"helm":0,"w":103004,"pt":0}
-   ```
-   `w` = item id senjata (dari `acct.equip["1"]`), `dmg` = damage senjata itu.
-   Server menerima laporan hit dari client (tidak ada raycast di server), lalu
-   membagikan `hp`/`kill` ke pemain lain.
-
-7. **Kalau mati**: kirim `{"t":"spawnme"}` (client web menunggu ±8 detik).
-   Tanam bom: `{"t":"arm","id":"<sid>","on":true}` (lepas: `on:false`), defuse
-   pakai `{"t":"disarm",...}`.
+   `w` = item id senjata (dari `equip["1"]`, tabel `WEAPONS`), `dmg` = damage
+   senjata itu. Server membalas `hp` dan membagikan `kill`/`hp` ke pemain lain.
+7. **Kalau mati**: `{"t":"spawnme"}`. Tanam bom: `{"t":"arm","id":"<sid>","on":true}`
+   (lepas: `on:false`), defuse pakai `{"t":"disarm",...}`. Keluar: `{"t":"leavegame"}`.
 
 Aturan supaya tidak dianggap curang / kena ban:
 
 - Hormati jeda tembak senjata (`--delay`; K-2/M4A1 sekitar 0.07–0.09 detik) dan
   jangan kirim `dmg` melebihi damage senjata (headshot ±2.5x).
 - Kirim `st` rutin ~20 Hz walaupun diam; jangan teleport/terbang.
-- Balas `pg` → `po`; jangan putus-sambung terus-menerus.
-- Kirim `{"t":"inp","tc":3,"kb":8,"ms":25}` tiap ±60 detik (laporan input).
-- Pakai satu device/fingerprint per akun dummy (GUI menyimpan `dev` + `fp`
-  per akun) supaya tidak terlihat seperti banyak akun dari satu perangkat.
+- Balas `pg` → `po`; kirim `jserr q8` tiap ±1 detik; kirim `inp` tiap ±60 detik.
+- Pakai satu device/fingerprint per akun dummy (GUI menyimpan `dev` + `fp` per
+  akun) supaya tidak terlihat seperti banyak akun dari satu perangkat.
 
 ## Bot headless
 
@@ -195,20 +217,27 @@ python -m pbmobile.bot --user dmy123456 --pass rahasia --room auto --seconds 30
 python -m pbmobile.bot --user dmy123456 --pass rahasia --create --seconds 60
 ```
 
-Opsi penting: `--dmg 26`, `--delay 0.08`, `--range 80`, `--head`, `--create`,
-`--room <id>`, `--map Downtown`, `--mode dm|bomb`, `--kills 20`, `--time-min 10`.
+Opsi penting: `--dmg 26` (default: damage senjata akun), `--delay 0.08`,
+`--range 80`, `--head`, `--create`, `--room <id>`, `--map Downtown`,
+`--mode dm|bomb`, `--kills 20`, `--time-min 10`, `--nick <nama>` (akun baru),
+`--training-seconds 200`, `--skip-training`.
 Daftar akun baru dari CLI: `--register --email x@mailinator.com --ts <token>`.
 
 Node 22+ (tanpa npm install):
 
 ```bash
-node bot.js dmy123456 rahasia --room auto --seconds 30
+node bot.js dmy123456 rahasia --room auto --seconds 30 --nick NamaNick
 node bot.js dmy123456 rahasia --create --seconds 60 --dmg 26 --delay 0.08
 ```
+
+Opsi Node sama seperti Python (pakai tanda minus, mis. `--training-seconds 200`,
+`--skip-training`, `--state-interval 0.05`, `--wait-start 180`, `--nick Nama`).
 
 ## Catatan
 
 - `accounts.json` berisi password akun — jangan di-commit (sudah di `.gitignore`).
+- Akun dummy butuh 1x latihan 3 menit sebelum bisa masuk room biasa (gerbang
+  server untuk akun baru) — bot sudah otomatis menjalankannya.
 - Project ini tidak resmi; PBMobile adalah proyek penggemar PB. Pakai akun dummy
   untuk eksperimen, dan ingat server punya anti-cheat sendiri (risiko ban ada di
   tangan pemain).

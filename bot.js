@@ -586,7 +586,7 @@ async function main() {
   const stateInterval = Number(args.stateInterval || 0.05);
   const maxRange = Number(args.range || 80);
 
-  const client = new PMClient({ platform: args.platform || 'pc', device: args.device, fp: args.fp });
+  let client = new PMClient({ platform: args.platform || 'pc', device: args.device, fp: args.fp });
   log('BOT', 'connect lobby ' + LOBBY_URL);
   await client.connect(LOBBY_URL);
   try {
@@ -618,30 +618,45 @@ async function main() {
   const tr = await client.trainingStatus();
   log('BOT', `status latihan akun (tr_st) = ${tr}`);
   if ((tr === 1 || tr === 2) && !args.skipTraining) {
+    const edgeUrl = client.edge || LOBBY_URL;
+    const dev = client.device;
+    const fpv = client.fp;
     log('BOT', 'akun baru: jalankan partida latihan 3 menit dulu (tr_go)...');
     client.drain();
     const nonce = client.startTraining();
     log('BOT', 'tr_go dikirim (nonce ' + nonce + '), tunggu start latihan...');
     try {
       const info = await client.waitStart(30000);
+      const sid0 = client.sid;
+      const tok0 = client.tok;
+      client.close();
+      await sleep(300);
       const tb = new BattleClient({
-        url: info.u, key: info.k, sid: client.sid, tok: client.tok, nick: user,
-        device: client.device, fp: client.fp, platform: args.platform || 'pc',
-        edge: client.edge,
+        url: info.u, key: info.k, sid: sid0, tok: tok0, nick: user,
+        device: dev, fp: fpv, platform: args.platform || 'pc',
+        edge: edgeUrl,
       });
       await tb.connectBattle();
       tb.weapon = weapon;
       const trSecs = Number(args.trainingSeconds || 200);
       log('BOT', `latihan mulai; main ${trSecs}s`);
-      await runMatch(tb, String(tb.sid), weapon, dmg, args, trSecs);
+      const r = await runMatch(tb, String(tb.sid), weapon, dmg, args, trSecs);
+      log('BOT', `latihan selesai: ${r.shots} hit, ~${r.kills} kill`);
       tb.close();
     } catch (err) {
       log('BOT', 'latihan gagal: ' + err.message);
     }
     await sleep(1000);
-    log('BOT', `status latihan sekarang (tr_st) = ${await client.trainingStatus()}`);
-    try { client.leaveRoom(); } catch (e) {}
-    client.drain();
+    // sambung ulang lobby (sesi baru) untuk cek gerbang latihan & lanjut room
+    client = new PMClient({ platform: args.platform || 'pc', device: dev, fp: fpv });
+    try {
+      await client.connect(edgeUrl);
+      await client.login(user, pass);
+      log('BOT', `status latihan sekarang (tr_st) = ${await client.trainingStatus()}`);
+    } catch (err) {
+      log('BOT', 'gagal login ulang setelah latihan: ' + err.message);
+      process.exit(7);
+    }
   }
 
   // ---- pilih / buat room ----
