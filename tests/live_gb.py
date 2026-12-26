@@ -63,6 +63,17 @@ def dummy_from_env(store):
     return {"user": du, "password": dp, "device": acc.get("device"), "fp": acc.get("fp")}
 
 
+def probe_acct(user, pw):
+    from pbmobile.protocol import make_device, make_fp
+    c = PMClient(device=make_device(), fp=make_fp(), platform="pc", silent=True)
+    c.connect_lobby()
+    try:
+        c.login(user, pw)
+        return c.acct or {}
+    finally:
+        c.close()
+
+
 def main():
     main_user = os.environ.get("PB_TEST_USER")
     main_pass = os.environ.get("PB_TEST_PASS")
@@ -78,6 +89,12 @@ def main():
             print("REGISTER DUMMY GAGAL:", exc)
             return 2
     log("GB", "utama=%s dummy=%s (device %s)" % (main_user, dummy["user"], dummy.get("device")))
+    try:
+        before = probe_acct(main_user, main_pass)
+        print("SEBELUM: stats=%s gold=%s" % (before.get("stats"), before.get("gold")), flush=True)
+    except Exception as exc:
+        before = {}
+        print("probe sebelum gagal:", exc, flush=True)
 
     state = {"kills": 0, "shots": 0, "exp": 0, "exp_gain": 0, "result": ""}
 
@@ -105,7 +122,16 @@ def main():
     print("run_gb kode=%s, durasi=%.0fs, max kills=%d, max shots=%d, exp=%d, exp_gain=%d"
           % (code, dur, state["kills"], state["shots"], state["exp"], state["exp_gain"]))
     print("baris hasil:", state["result"])
-    ok = code == 0 and state["kills"] >= 1 and state["exp_gain"] > 0
+    try:
+        after = probe_acct(main_user, main_pass)
+        print("SESUDAH: stats=%s gold=%s" % (after.get("stats"), after.get("gold")), flush=True)
+        e0 = int(((before.get("stats") or {}).get("exp") or 0))
+        e1 = int(((after.get("stats") or {}).get("exp") or 0))
+        print("EXP server: %d -> %d (selisih %+d)" % (e0, e1, e1 - e0), flush=True)
+    except Exception as exc:
+        e0 = e1 = 0
+        print("probe sesudah gagal:", exc, flush=True)
+    ok = code == 0 and state["kills"] >= 2 and (e1 > e0 or state["exp_gain"] > 0)
     print("GB LIVE:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 

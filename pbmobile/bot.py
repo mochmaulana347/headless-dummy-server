@@ -127,17 +127,21 @@ def _merge_acct_stats(st, acct, login=None):
         st["exp_start"] = exp
     old_exp = st.get("exp")
     start = int(st.get("exp_start") or 0)
-    st.update({
-        "exp": exp,
-        "exp_gain": max(0, exp - start),
-        "rank": s.get("rank", st.get("rank", 0)),
-        "exp_base": s.get("base", st.get("exp_base", 0)),
-        "exp_next": s.get("next", st.get("exp_next", 0)),
-        "gold": acct.get("gold", st.get("gold", 0)),
-        "cash": acct.get("cash", st.get("cash", 0)),
-        "name": acct.get("name") or acct.get("login") or st.get("name") or login or "",
-    })
-    return old_exp is not None and exp != old_exp
+    if s.get("exp") is not None:
+        st["exp"] = exp
+        st["exp_gain"] = max(0, exp - start)
+    for key, val in (("rank", s.get("rank")), ("exp_base", s.get("base")),
+                     ("exp_next", s.get("next"))):
+        if val is not None:
+            st[key] = val
+    for key in ("gold", "cash"):
+        if acct.get(key) is not None:
+            st[key] = acct.get(key)
+    if acct.get("name") or acct.get("login"):
+        st["name"] = acct.get("name") or acct.get("login")
+    elif login and not st.get("name"):
+        st["name"] = login
+    return old_exp is not None and st.get("exp") != old_exp
 
 
 def _extract_result(end_msg, my_id, my_team=None, fallback=None):
