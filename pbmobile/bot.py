@@ -14,6 +14,7 @@ Modul ini juga dipakai GUI (`pbmobile/gui.py`): `run_bot(args, logger=...,
 stop_event=..., on_stats=...)` bisa dihentikan dan melaporkan progres.
 """
 import argparse
+import math
 import random
 import sys
 import time
@@ -869,6 +870,22 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
             hc = hosts.get(cred["user"])
             if hc is not None and hc.acct and store.find(cred["user"]) is not None:
                 store.save_profile(cred["user"], hc.acct)
+        # dummy baru biasanya belum punya nick; pilih nick supaya akun lengkap
+        for cred in creds[1:]:
+            hc = hosts.get(cred["user"])
+            if hc is None or not hc.acct or not hc.acct.get("needNick"):
+                continue
+            try:
+                nick = cred["user"]
+                chk = hc.check_nick(nick)
+                if chk and chk.get("err"):
+                    nick = (nick[:11] + str(random.randint(10, 99)))
+                hc.set_nick(nick)
+                emit("BOT", "nick dummy %s diset: %s" % (cred["user"], nick))
+                if hc.acct and store.find(cred["user"]) is not None:
+                    store.save_profile(cred["user"], hc.acct)
+            except Exception as exc:
+                emit("BOT", "gagal atur nick dummy %s: %s" % (cred["user"], exc))
         report(True, phase="room", account=main_login, message="buat room GB",
                shots=0, kills=0, remaining=float(args.seconds), total=float(args.seconds))
 
@@ -1086,6 +1103,19 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
         main_deaths = 0
         head_hits = 0
         end_msg = None
+        # dummy ikut bergerak + satu dummy menembak sekali supaya dihitung
+        # server sebagai pemain yang ikut bertanding (syarat hadiah/EXP)
+        enemy_meta = {}
+        for uname, tb in battles.items():
+            if uname == main_login:
+                continue
+            acct_d = tb.acct or {}
+            enemy_meta[uname] = {
+                "tb": tb, "weapon": tb.weapon or 103004,
+                "dmg": weapon_damage(acct_d) or 27.0,
+                "hit_sent": 0, "next_hit": t0 + 2.5,
+            }
+        first_enemy = next((u for u in battles if u != main_login), None)
 
         while time.time() < end:
             now = time.time()
@@ -1165,7 +1195,7 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                         tb.send_loaded()
                         loaded_sent[uname] = loaded_sent.get(uname, 0) + 1
                 next_loaded = now + 2.5
-            # posisi rutin: dummy diam, yang mati berhenti kirim
+            # posisi rutin: dummy bergerak pelan di sekitar titik awal, yang mati berhenti kirim
             if now >= next_state:
                 next_state = now + args.state_interval
                 for uname, tb in battles.items():
@@ -1175,7 +1205,23 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                             tb.send_state()
                     else:
                         if alive.get(str(tb.sid), True):
-                            tb.send_state()
+                            idx = list(battles.keys()).index(uname)
+                            mx = math.sin(now * 0.7 + idx * 1.3) * 1.2
+                            mz = math.cos(now * 0.9 + idx * 1.1) * 1.2
+                            tb.send_state(x=mx, y=0.0, z=mz,
+                                          yaw=now % 6.283, weapon=tb.weapon)
+            # satu dummy menembak akun utama sekali (partisipasi lawan)
+            if first_enemy is not None:
+                meta = enemy_meta.get(first_enemy)
+                if meta and meta["hit_sent"] < 1 and now >= meta["next_hit"]:
+                    tb = meta["tb"]
+                    if alive.get(str(tb.sid), True):
+                        try:
+                            tb.hit(main_id, dmg=meta["dmg"], weapon=meta["weapon"])
+                            meta["hit_sent"] += 1
+                            emit("BOT", "dummy %s menembak utama sekali" % first_enemy)
+                        except Exception:
+                            pass
             # dummy yang mati minta respawn (tunggu pesan 'spawn' dari server)
             for did, is_alive in list(alive.items()):
                 if is_alive:
@@ -1241,6 +1287,14 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
             _merge_acct_stats(stats, main_b.acct, main_login)
             if store.find(main_login) is not None:
                 store.save_profile(main_login, main_b.acct)
+        if end_msg:
+            bits = []
+            for e in end_msg.get("ents") or []:
+                bits.append("%s t%s k%s d%s exp%s" % (
+                    e.get("id"), e.get("team"), e.get("kills"),
+                    e.get("deaths"), e.get("exp")))
+            emit("BOT", "end score=%s | %s" % (end_msg.get("score"),
+                                               " | ".join(bits[:4])))
         match_secs = int(max(0.0, time.time() - t0))
         # tutup sesi battle dulu supaya server siap memproses hasil match
         for tb in list(battles.values()):
