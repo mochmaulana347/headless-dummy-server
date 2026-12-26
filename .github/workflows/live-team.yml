@@ -1,0 +1,22 @@
+name: live-team
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  live-team:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Probe atur tim (balance & set team)
+        env:
+          PB_TEST_USER: dmy376866
+          PB_TEST_PASS: rahasia3774
+          PB_GB_DUMMY_USER: dmy730418
+          PB_GB_DUMMY_PASS: rahasia5826
+        run: python tests/live_team.py

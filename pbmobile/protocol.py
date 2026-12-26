@@ -411,14 +411,14 @@ class PMClient:
 
     def create_room(self, title="Dummy Bot Room", map_name="Downtown", mode="dm",
                     kills=20, time_min=10, pw="", srv=None, ai=0, enemies=4, dif=1,
-                    timeout=10.0):
+                    balance=1, timeout=10.0):
         self.drain(("room", "error"))
         room = {
             "title": title, "pw": pw, "mode": mode, "kills": kills, "time": time_min,
             "map": map_name, "random": False,
             "lock": {"p": True, "s": True, "m": True, "t": True, "rpg": False},
             "obs": {"tp": False, "fc": False, "en": False, "hp": False},
-            "joinBlock": False, "balance": 1, "ai": ai, "sp": "",
+            "joinBlock": False, "balance": balance, "ai": ai, "sp": "",
         }
         if ai:
             room["enemies"] = enemies
