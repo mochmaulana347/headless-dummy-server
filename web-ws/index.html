@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tembak WebSocket Dummy</title>
+<style>body{font-family:system-ui;background:#111;color:#eee;margin:0;padding:16px}main{max-width:760px;margin:auto}
+input{width:100%;box-sizing:border-box;padding:12px;margin:6px 0 12px;border-radius:10px;border:1px solid #444;background:#1c1c1c;color:#eee;font-size:16px}
+button{width:100%;padding:14px;border:0;border-radius:12px;background:#f59e0b;color:#111;font-size:17px;font-weight:700}
+button:disabled{opacity:.5}#log{background:#000;border:1px solid #333;border-radius:12px;padding:12px;height:55vh;overflow:auto;white-space:pre-wrap;font:13px ui-monospace,monospace}
+.stat{display:flex;gap:10px;margin:12px 0}.stat div{flex:1;background:#1c1c1c;border-radius:12px;padding:10px;text-align:center}.stat b{display:block;font-size:22px}</style></head>
+<body><main><h2>Tembak WebSocket Dummy</h2>
+<p>Halaman ini cuma client. Servernya jalan di mesin Muse, browser kamu yang nembak paketnya, persis client-pc.js tapi tanpa install.</p>
+<label>Alamat WebSocket<input id="url" value="" placeholder="wss://alamat-servermu"></label>
+<label>Kode akses<input id="code" placeholder="tempel kode aksesnya"></label>
+<button id="run">Jalanin 3 Match</button>
+<div class="stat"><div>EXP<b id="exp">0</b></div><div>Gold<b id="gold">0</b></div><div>Level<b id="level">1</b></div></div>
+<div id="log"></div></main>
+<script>
+const logEl=document.getElementById('log');
+const log=s=>{logEl.textContent+=s+"\n";logEl.scrollTop=logEl.scrollHeight};
+class Client{constructor(name,url){this.name=name;this.url=url;this.waiters=new Map()}
+connect(){return new Promise((res,rej)=>{this.ws=new WebSocket(this.url);
+this.ws.onopen=()=>{log(`[${this.name}] connect ke server`);res()};
+this.ws.onerror=()=>rej(new Error('gagal connect, cek alamat/kode akses'));
+this.ws.onmessage=ev=>{log(`[${this.name}] terima: ${ev.data}`);const m=JSON.parse(ev.data);
+const l=this.waiters.get(m.type)||[];this.waiters.delete(m.type);l.forEach(f=>f(m))}})}
+send(m){log(`[${this.name}] kirim:  ${JSON.stringify(m)}`);this.ws.send(JSON.stringify(m))}
+waitFor(t){return new Promise(r=>{const l=this.waiters.get(t)||[];l.push(r);this.waiters.set(t,l)})}
+async call(m,t){const w=this.waitFor(t);this.send(m);return w}
+close(){this.ws.close()}}
+document.getElementById('run').onclick=async e=>{
+const btn=e.target;btn.disabled=true;logEl.textContent='';
+const base=document.getElementById('url').value.trim().replace(/\/$/,'');
+const code=document.getElementById('code').value.trim();
+if(!base||!code){log('Alamat dan kode akses wajib diisi.');btn.disabled=false;return}
+const url=base+'/?key='+encodeURIComponent(code);
+const utama=new Client('UTAMA',url),dummy=new Client('DUMMY',url);
+try{
+await utama.connect();await dummy.connect();
+await utama.call({type:'hello',version:'1.0'},'welcome');
+await dummy.call({type:'hello',version:'1.0'},'welcome');
+await utama.call({type:'login',username:'akun_utama'},'login_ok');
+await dummy.call({type:'login',username:'akun_dummy'},'login_ok');
+for(let i=1;i<=3;i++){
+log(`\n===== MATCH ${i} dari 3 =====`);
+const room=await utama.call({type:'create_room',mode:'bomb'},'room_created');
+await dummy.call({type:'join_room',roomId:room.roomId},'room_joined');
+const s1=utama.waitFor('match_start'),s2=dummy.waitFor('match_start');
+utama.send({type:'ready'});dummy.send({type:'ready'});
+await Promise.all([s1,s2]);
+log('[CLIENT] match mulai, tanpa gambar apa pun');
+await utama.call({type:'plant_bomb'},'bomb_planted');
+await utama.call({type:'hit',target:'akun_dummy',damage:100},'hit_ok');
+const r=await utama.call({type:'match_end'},'result');
+document.getElementById('exp').textContent=r.totalExp.toLocaleString('id-ID');
+document.getElementById('gold').textContent=r.totalGold.toLocaleString('id-ID');
+document.getElementById('level').textContent=r.level;
+log(`[CLIENT] match ${i} selesai: EXP total ${r.totalExp}, gold ${r.totalGold}, level ${r.level}`);
+}
+log('\n[CLIENT] Beres. Semua komunikasi tadi cuma paket JSON lewat WebSocket.');
+}catch(err){log('ERROR: '+err.message)}
+utama.close();dummy.close();btn.disabled=false;
+};
+</script></body></html>
