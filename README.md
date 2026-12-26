@@ -172,9 +172,31 @@ Alurnya:
      *Cek login & simpan*. Cara ini selalu bisa walau tanpa Playwright.
    - *Cek login & simpan*: memastikan akun benar-benar valid di server lalu
      menandainya terdaftar.
-3. **Tab Daftar Akun** — semua akun tersimpan; bisa login, set/jadikan utama,
-   jadikan dummy, salin ID+password, atau hapus. Akun dummy yang belum terdaftar
-   ditandai "belum".
+3. **Tab ▶ Jalankan Bot** — tab utama buat jalanin bot tanpa command line:
+   - **Akun**: pilih akun dari daftar (utama/dummy), ketik manual, atau
+     `★ Semua akun dummy (batch)` untuk menjalankan semua dummy terdaftar
+     satu per satu.
+   - **Mode bot** (pilih salah satu):
+     - *Room AI* — bot bikin room sendiri lalu main lawan N bot (tanpa nunggu
+       pemain lain; paling gampang, langsung jalan).
+     - *Room publik* — otomatis masuk room yang sedang menunggu.
+     - *Room tertentu* — masuk ke ID room yang diisi.
+     - *Latihan akun baru* — partida 3 menit vs bot untuk membuka gerbang akun
+       baru (setelah selesai `tr_st` jadi 0).
+   - **Opsi**: jumlah bot lawan, lama bot (detik), map, mode main (dm/bomb),
+     kills, menit match, damage (kosong = otomatis dari senjata akun), jeda hit,
+     jarak maksimal, sisipkan headshot, dan nick (untuk akun baru).
+   - Tombol **▶ Jalankan Bot** / **■ Stop** + preset cepat (`⚡ AI 4 bot 60s`,
+     `🌐 Room publik 60s`, `🎓 Latihan 3 menit`).
+   - Panel **Status bot**: progress bar countdown, jumlah Hit / Kill / bot host
+     yang di-update live.
+   - **Log interaktif**: berwarna per jenis pesan (kirim/terima protokol, hit,
+     kill, error, OK), ada timestamp, kilat highlight saat hit/kill, indikator
+     `● LIVE` berdenyut + spinner saat bot jalan, filter "Tampilkan paket
+     protokol", tombol Salin log / Bersihkan, dan auto-scroll.
+4. **Tab Daftar Akun** — semua akun tersimpan; bisa login, set/jadikan utama,
+   jadikan dummy, salin ID+password, jalankan bot akun itu, atau hapus. Akun
+   dummy yang belum terdaftar ditandai "belum".
 
 Catatan penting untuk akun dummy baru: setelah daftar, server minta
 1) pilih nick (`setnick`), dan 2) selesaikan **partida latihan 3 menit** vs bot
