@@ -692,7 +692,8 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
             emit("BOT", "tidak ada dummy yang berhasil masuk room")
             return 4
 
-        # 4) tunggu semua anggota masuk, lalu host start
+        # 4) tunggu semua anggota masuk, lalu semua PRONTO (ready) dan host start.
+        #    Server minta pemain tim lain PRONTO dulu sebelum match bisa dimulai.
         need = 1 + len(joined)
         deadline = time.time() + max(6.0, float(args.wait_players or 12))
         while time.time() < deadline and room_players(room) < need:
@@ -704,13 +705,48 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                 elif ev.get("t") == "error":
                     emit("BOT", "error: %s" % ev.get("text"))
             time.sleep(0.2)
-        emit("BOT", "anggota room: %d/%d. Host kirim start." % (room_players(room), need))
-        main_c.start_match()
-
-        # 5) semua akun pindah ke game (battle)
-        for cred in [main_cred] + joined:
+        emit("BOT", "anggota room: %d/%d. Semua siap (PRONTO), host kirim start."
+             % (room_players(room), need))
+        main_start = None
+        for attempt in range(4):
             if _stopped(stop_event):
                 break
+            for cred in [main_cred] + joined:
+                c = hosts.get(cred["user"])
+                if c is not None:
+                    try:
+                        c.set_ready(True)
+                    except Exception:
+                        pass
+            time.sleep(0.4)
+            main_c.start_match()
+            ev = main_c.wait_for(("start", "battle", "error"), 2.5)
+            if ev is None:
+                continue
+            if ev.get("t") == "error":
+                emit("BOT", "start ditolak server: %s" % ev.get("text"))
+                time.sleep(0.9)
+                continue
+            main_start = ev
+            break
+        if main_start is None:
+            emit("BOT", "host gagal start match (server belum mengizinkan ready)")
+            return 5
+        # battle info untuk akun utama dari pesan start/battle yang sudah didapat
+        def _battle_from(ev):
+            battle = ev.get("battle") or {}
+            u, k = battle.get("u"), battle.get("k")
+            if not (u and k) and ev.get("t") == "start":
+                ev2 = main_c.wait_for("battle", 1.5)
+                if ev2:
+                    battle = ev2.get("battle") or {}
+                    u, k = battle.get("u"), battle.get("k")
+            return u, k
+
+        # 5) semua akun pindah ke game (battle)
+        main_u, main_k = _battle_from(main_start)
+        targets = [(main_cred, main_u, main_k)]
+        for cred in joined:
             c = hosts.get(cred["user"])
             if c is None:
                 continue
@@ -718,6 +754,13 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                 u, k, _r = c.wait_start(timeout=15, stop_event=stop_event)
             except Exception as exc:
                 emit("BOT", "start %s: %s" % (cred["user"], exc))
+                continue
+            targets.append((cred, u, k))
+        for cred, u, k in targets:
+            if _stopped(stop_event):
+                break
+            c = hosts.get(cred["user"])
+            if c is None:
                 continue
             sid0, tok0, edge0 = c.sid, c.tok, c.edge
             dev0, fp0 = c.device, c.fp
