@@ -115,8 +115,8 @@ def main():
 
     args = botmod.make_args(
         user=main_user, password=main_pass, gb=True,
-        title="Tes GB", map="Construction", mode="dm",
-        kills=60, time_min=3, seconds=240, delay=0.1,
+        title="Tes GB", map="Construction", mode="kconf",
+        kills=30, time_min=3, seconds=240, delay=0.1,
         training_seconds=200, wait_players=12,
     )
     t0 = time.time()
