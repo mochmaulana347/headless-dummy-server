@@ -1068,10 +1068,11 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
             battle = ev.get("battle") or {}
             u, k = battle.get("u"), battle.get("k")
             if not (u and k) and ev.get("t") == "start":
-                ev2 = main_c.wait_for("battle", 1.5)
+                ev2 = main_c.wait_for("battle", 7.0)
                 if ev2:
                     battle = ev2.get("battle") or {}
                     u, k = battle.get("u"), battle.get("k")
+                    emit("BOT", "battle info diterima: %s" % battle)
             return u, k
 
         # 5) semua akun pindah ke game (battle)

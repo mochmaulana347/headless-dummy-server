@@ -538,7 +538,7 @@ class PMClient:
                 return u, k, (m.get("room") or self.room)
             if m.get("t") == "start":
                 started_room = m.get("room") or self.room
-                start_deadline = time.time() + 3.0
+                start_deadline = time.time() + 8.0
         if started_room is not None:
             return None, None, started_room
         raise TimeoutError("match tidak mulai (tidak ada pesan start/battle dari server)")
