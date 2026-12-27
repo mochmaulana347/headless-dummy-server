@@ -57,17 +57,19 @@ def main():
     tb.send_state(x=tp[0], y=tp[1], z=tp[2])
     time.sleep(0.3)
     wd = None
-    for i in range(6):
+    for i in range(8):
         tb.hit(tid, dmg=30.0, weapon=103004)
         time.sleep(0.1)
+    t0 = time.time()
+    while time.time() - t0 < 2.0 and not wd:
         for ev in tb.poll():
             t = ev.get("t")
-            if t in ("kill", "ktake", "ktag", "kgone", "end", "error", "hp"):
+            if t in ("kill", "ktake", "ktag", "kgone", "end", "error"):
                 log("PROBE", "ev %s: %s" % (t, ev))
             if t == "kill":
                 wd = ev.get("wd")
-                score = ev.get("score")
-                log("PROBE", "kill score=%s wd=%s" % (score, wd))
+                log("PROBE", "kill score=%s wd=%s" % (ev.get("score"), wd))
+        time.sleep(0.05)
     if wd:
         pos = wd.get("p") or [0, 0, 0]
         tb.send_state(x=pos[0], y=pos[1], z=pos[2])
