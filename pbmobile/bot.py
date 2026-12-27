@@ -16,6 +16,7 @@ stop_event=..., on_stats=...)` bisa dihentikan dan melaporkan progres.
 import argparse
 import hashlib
 import math
+import os
 import random
 import sys
 import time
@@ -1096,8 +1097,12 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
             dev0, fp0 = c.device, c.fp
             c.close()
             time.sleep(0.15)
+            if os.environ.get("PB_FORCE_LOBBY"):
+                edge_d = "wss://pbmobile.ch/ws"
+            else:
+                edge_d = edge0 or cred.get("edge")
             tb = BattleClient(u, k, sid0, tok0, cred["user"], device=dev0, fp=fp0,
-                              platform=args.platform, log=plog, edge=edge0 or cred.get("edge"))
+                              platform=args.platform, log=plog, edge=edge_d)
             try:
                 tb.connect()
             except Exception as exc:

@@ -19,6 +19,7 @@ jobs:
           PB_TEST_PASS: rahasia3774
           PB_GB_DUMMY_USER: dmy730418
           PB_GB_DUMMY_PASS: rahasia5826
+          PB_FORCE_LOBBY: "1"
         run: python tests/probe_tags.py
       - name: Tes live mode GB kconf 3 menit (cek EXP naik)
         if: false
