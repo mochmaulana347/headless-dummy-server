@@ -1293,10 +1293,10 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                             report(True, phase="match", account=main_login)
                             if store.find(main_login) is not None:
                                 store.save_profile(main_login, acct_now)
-            # kirim loaded ulang sekali kalau belum ada go (jaga-jaga paket hilang)
+            # kirim loaded ulang sampai server mengirim go (jaga-jaga paket hilang)
             if not go_seen and now >= next_loaded:
                 for uname, tb in battles.items():
-                    if loaded_sent.get(uname, 0) < 2:
+                    if loaded_sent.get(uname, 0) < 12:
                         try:
                             tb.send_loaded()
                         except Exception:
