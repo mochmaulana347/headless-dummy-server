@@ -1,7 +1,6 @@
 name: capture
 
 on:
-  push:
   workflow_dispatch:
 
 jobs:
@@ -17,5 +16,8 @@ jobs:
         run: |
           pip install playwright
           playwright install --with-deps chromium
-      - name: Tangkap frame live match
-        run: python tests/spectate_ws.py
+      - name: Tangkap frame WebSocket
+        env:
+          PB_TEST_USER: dmy376866
+          PB_TEST_PASS: rahasia3774
+        run: python tests/capture_ws.py
