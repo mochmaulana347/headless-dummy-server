@@ -1233,35 +1233,12 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                             hp_map[victim] = 0.0
                             dead_since[victim] = now
                             next_spawn[victim] = now + 1.2
-                            # pemain yang mati mengirim kcskip supaya kill dikonfirmasi
-                            vu = sid_to_user.get(victim)
-                            vtb = battles.get(vu) if vu else None
-                            if vtb is not None:
-                                try:
-                                    vtb.kcskip()
-                                except Exception:
-                                    pass
                             if killer == main_id:
                                 kills += 1
                                 deaths += 1
                                 emit("KILL", "kill %s (total %d)"
                                      % (sid_to_user.get(victim, victim), kills))
                                 report(True, kills=kills, shots=shots)
-                                # Kill Confirmed: jadwalkan ambil dog tag (kado);
-                                # 2 tag pertama untuk dummy (partisipasi), sisanya utama
-                                wd = ev.get("wd")
-                                if isinstance(wd, dict) and wd.get("id") is not None:
-                                    if first_enemy and dummy_tags_assigned < 2:
-                                        taker = first_enemy
-                                        dummy_tags_assigned += 1
-                                    else:
-                                        taker = main_login
-                                    tag_tasks.append({
-                                        "id": wd.get("id"),
-                                        "p": wd.get("p") or [0.0, 0.0, 0.0],
-                                        "taker": taker, "at": now,
-                                        "next_try": now + 0.2, "tries": 0,
-                                    })
                     elif t == "spawn":
                         eid = str(ev.get("id"))
                         if eid == main_id:
@@ -1280,6 +1257,20 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                         emit("BOT", "GO!")
                     elif t == "loadp":
                         emit("BOT", "memuat aset %s/%s" % (ev.get("n"), ev.get("of")))
+                    elif t == "ktag":
+                        tid = ev.get("id")
+                        pos = ev.get("p") or [0.0, 0.0, 0.0]
+                        if first_enemy and dummy_tags_assigned < 2:
+                            taker = first_enemy
+                            dummy_tags_assigned += 1
+                        else:
+                            taker = main_login
+                        emit("BOT", "kado jatuh: id=%s pos=%s untuk %s"
+                             % (tid, pos, taker))
+                        tag_tasks.append({
+                            "id": tid, "p": pos, "taker": taker,
+                            "at": now, "next_try": now + 0.2, "tries": 0,
+                        })
                     elif t == "ktake":
                         tid = ev.get("id")
                         by = str(ev.get("by"))
