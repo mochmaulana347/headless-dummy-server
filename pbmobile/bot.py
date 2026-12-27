@@ -14,10 +14,12 @@ Modul ini juga dipakai GUI (`pbmobile/gui.py`): `run_bot(args, logger=...,
 stop_event=..., on_stats=...)` bisa dihentikan dan melaporkan progres.
 """
 import argparse
+import hashlib
 import math
 import random
 import sys
 import time
+import urllib.request
 
 from .accounts import AccountStore
 from .protocol import (
@@ -109,6 +111,53 @@ def pick_target(battle, max_dist=80.0):
 
 def _stopped(stop_event):
     return bool(stop_event is not None and stop_event.is_set())
+
+
+_Q8_CACHE = {"src": None, "tried": 0.0}
+
+
+def _q8_source():
+    """Ambil source function Q50a55451 dari bundle.js (dipakai checksum q8)."""
+    now = time.time()
+    if _Q8_CACHE["src"] is not None:
+        return _Q8_CACHE["src"]
+    if now - _Q8_CACHE["tried"] < 60.0:
+        return None
+    _Q8_CACHE["tried"] = now
+    try:
+        req = urllib.request.Request(
+            "https://pbmobile.ch/static/game/bundle.js",
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                                   "AppleWebKit/537.36 (KHTML, like Gecko) "
+                                   "Chrome/146.0.0.0 Safari/537.36"})
+        text = urllib.request.urlopen(req, timeout=10).read().decode("utf-8", "replace")
+        text = text.rstrip()
+        i = text.find("function Q50a55451")
+        suffix = ").call(this);"
+        if i >= 0 and text.endswith(suffix):
+            _Q8_CACHE["src"] = text[i:-len(suffix)]
+    except Exception:
+        pass
+    return _Q8_CACHE["src"]
+
+
+def _q8_msg(sid):
+    src = _q8_source()
+    if not src or not sid:
+        return None
+    try:
+        return hashlib.sha256((str(sid) + "|" + src).encode("utf-8")).hexdigest()[:16]
+    except Exception:
+        return None
+
+
+def _send_q8(tb):
+    try:
+        msg = _q8_msg(tb.sid)
+        if msg:
+            tb._send({"t": "jserr", "where": "q8", "msg": msg})
+    except Exception:
+        pass
 
 
 def _merge_acct_stats(st, acct, login=None):
@@ -521,6 +570,7 @@ def run_match(battle, my_id, weapon, dmg, args, seconds,
     next_spawn = 0.0
     next_loaded = t0 + 1.5
     next_report = 0.0
+    next_q8 = 0.0
     loaded_sent = 0
     go_seen = False
     # kabari server aset siap sebelum menembak (seperti client web)
@@ -632,6 +682,9 @@ def run_match(battle, my_id, weapon, dmg, args, seconds,
         if now >= next_inp:
             battle.inp(tc=3, kb=8, ms=25)
             next_inp = now + 60.0
+        if now >= next_q8:
+            _send_q8(battle)
+            next_q8 = now + 1.0
 
         # lapor progres ke GUI/console (maks tiap 0.3 detik)
         if now >= next_report:
@@ -1102,6 +1155,7 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
         next_loaded = t0 + 1.0
         next_inp = t0 + 60.0
         next_report = t0 + 0.3
+        next_q8 = t0
         loaded_sent = {u: 1 for u in battles}
         alive = {did: True for did in dummy_ids.values()}
         hp_map = {did: 100.0 for did in dummy_ids.values()}
@@ -1382,6 +1436,10 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                     except Exception:
                         pass
                 next_inp = now + 60.0
+            if now >= next_q8:
+                for tb in battles.values():
+                    _send_q8(tb)
+                next_q8 = now + 1.0
             if now >= next_report:
                 next_report = now + 0.3
                 remain = max(0.0, min(end - now, (battle_end + 5 - now) if battle_end else 1e9))
