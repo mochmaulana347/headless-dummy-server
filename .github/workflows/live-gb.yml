@@ -1,7 +1,6 @@
 name: live-gb
 
 on:
-  push:
   workflow_dispatch:
 
 jobs:

@@ -134,8 +134,12 @@ ditangkap lewat Playwright.
   lalu hasil match dilaporkan. Di Kill Confirmed bot juga menangani event
   `ktag`/`kgone`/`ktake` (kado/dog tag): akun digerakkan ke posisi kado lalu
   mengirim `ktake` (kado pertama untuk dummy, sisanya untuk akun utama).
-  Tes live membuktikan EXP dan gold akun utama bertambah (+44 EXP / +22 gold
-  untuk match 3 menit, dan akun dummy juga dapat EXP).
+  Tes live (room kustom kconf 3 menit) membuktikan EXP dan gold akun utama
+  bertambah +44 EXP / +22 gold per match (dan akun dummy juga dapat EXP);
+  di room kustom tersebut server belum mengirim event `ktag`/`ktake`
+  (kill event berisi `kn/vd/score` 0), jadi EXP masuk lewat partisipasi
+  dummy + laporan `result`. Kalau server mengirim `ktag` (mis. di room lain),
+  bot otomatis bergerak ke posisi kado dan mengambilnya.
 - Tes live membuktikan alur penuh akun dummy baru: daftar → `needNick` →
   `setnick` → `tr_st` 1 → `tr_go` → match latihan 3 menit → `tr_st` 0 (semua
   room terbuka) → `create` room AI → `start` → `game` → `hit`/`hp`/`kill`.
