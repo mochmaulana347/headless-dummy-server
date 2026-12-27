@@ -40,6 +40,8 @@ def main():
                 pass
         if "ikut menembak" in s:
             state["dummy_hit"] += 1
+        if "room GB" in s or "masuk room" in s:
+            print("ROOM:", s, flush=True)
 
     def on_stats(st):
         state["kills"] = max(state["kills"], int(st.get("kills") or 0))
@@ -49,7 +51,9 @@ def main():
         user=mu, password=mp, gb=True, title="Probe Tag",
         map="Construction", mode="kconf", kills=30, time_min=10,
         seconds=25, delay=0.1, training_seconds=200, wait_players=12,
+        gb_pw="",
     )
+    print("KODE:", code if False else "", flush=True)
     t0 = time.time()
     code = botmod.run_gb(args, dummies=[dummy], logger=capture, on_stats=on_stats)
     print("SELESAI code=%s durasi=%.0fs kills=%d tags=%d dummy_hit=%d exp_gain=%d" % (
