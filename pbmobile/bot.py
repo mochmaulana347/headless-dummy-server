@@ -16,7 +16,6 @@ stop_event=..., on_stats=...)` bisa dihentikan dan melaporkan progres.
 import argparse
 import hashlib
 import math
-import os
 import random
 import sys
 import time
@@ -1084,11 +1083,10 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
             battle = ev.get("battle") or {}
             u, k = battle.get("u"), battle.get("k")
             if not (u and k) and ev.get("t") == "start":
-                ev2 = main_c.wait_for("battle", 7.0)
+                ev2 = main_c.wait_for("battle", 1.5)
                 if ev2:
                     battle = ev2.get("battle") or {}
                     u, k = battle.get("u"), battle.get("k")
-                    emit("BOT", "battle info diterima: %s" % battle)
             return u, k
 
         # 5) semua akun pindah ke game (battle)
@@ -1114,12 +1112,9 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
             dev0, fp0 = c.device, c.fp
             c.close()
             time.sleep(0.15)
-            if os.environ.get("PB_FORCE_LOBBY"):
-                edge_d = "wss://pbmobile.ch/ws"
-            else:
-                edge_d = edge0 or cred.get("edge")
             tb = BattleClient(u, k, sid0, tok0, cred["user"], device=dev0, fp=fp0,
-                              platform=args.platform, log=plog, edge=edge_d)
+                              platform=args.platform, log=plog,
+                              edge=edge0 or cred.get("edge"))
             try:
                 tb.connect()
             except Exception as exc:
@@ -1130,8 +1125,6 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                 tb.send_loaded()
             except Exception:
                 pass
-            emit("BOT", "sid %s: lobby=%s battle=%s" % (
-                cred["user"], sid0, tb.sid))
             battles[cred["user"]] = tb
         if main_login not in battles:
             emit("BOT", "koneksi battle akun utama gagal")
@@ -1279,10 +1272,6 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                     elif t == "go":
                         go_seen = True
                         emit("BOT", "GO!")
-                    elif t == "srly":
-                        emit("BOT", "srly: u=%s k=%s" % (ev.get("u"), ev.get("k")))
-                    elif t == "battle":
-                        emit("BOT", "battle: %s" % ev.get("battle"))
                     elif t == "loadp":
                         emit("BOT", "memuat aset %s/%s" % (ev.get("n"), ev.get("of")))
                     elif t == "ktag":

@@ -131,8 +131,11 @@ ditangkap lewat Playwright.
   "heads":...,"assists":...,"missions":...,"bots":...,"secs":...}` ke lobby
   setelah match; server membalas `result` (exp/point) + `acct` baru. Bot GB
   melakukan keduanya: dummy ikut bergerak + menembak akun utama beberapa kali,
-  lalu hasil match dilaporkan. Tes live membuktikan EXP dan gold akun utama
-  bertambah.
+  lalu hasil match dilaporkan. Di Kill Confirmed bot juga menangani event
+  `ktag`/`kgone`/`ktake` (kado/dog tag): akun digerakkan ke posisi kado lalu
+  mengirim `ktake` (kado pertama untuk dummy, sisanya untuk akun utama).
+  Tes live membuktikan EXP dan gold akun utama bertambah (+44 EXP / +22 gold
+  untuk match 3 menit, dan akun dummy juga dapat EXP).
 - Tes live membuktikan alur penuh akun dummy baru: daftar → `needNick` →
   `setnick` → `tr_st` 1 → `tr_go` → match latihan 3 menit → `tr_st` 0 (semua
   room terbuka) → `create` room AI → `start` → `game` → `hit`/`hp`/`kill`.
