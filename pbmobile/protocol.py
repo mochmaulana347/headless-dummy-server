@@ -253,6 +253,20 @@ class PMClient:
         elif t == "start":
             if msg.get("room"):
                 self.room = msg["room"]
+        if t == "sts":
+            # server membungkus event lain (fx, kill, ktag, ktake, score, go, ...)
+            items = [it for it in (msg.get("l") or []) if isinstance(it, dict)]
+            with self._cond:
+                for it in items:
+                    if it.get("t") == "acct" and it.get("acct"):
+                        self.acct = it["acct"]
+                    self.messages.append(it)
+                if len(self.messages) > 400:
+                    self.messages = [m for m in self.messages if m.get("t") != "st"][-200:]
+                self._cond.notify_all()
+            self.log("<-", "sts[%s]" % ",".join(
+                str(it.get("t")) for it in items[:8])[:240])
+            return
         with self._cond:
             self.messages.append(msg)
             if len(self.messages) > 400:
