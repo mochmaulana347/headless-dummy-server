@@ -1129,6 +1129,8 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                 "hit_sent": 0, "next_hit": t0 + 1.0,
             }
         first_enemy = next((u for u in battles if u != main_login), None)
+        tag_tasks = []
+        dummy_tags_assigned = 0
 
         while time.time() < end:
             now = time.time()
@@ -1191,14 +1193,21 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                                 emit("KILL", "kill %s (total %d)"
                                      % (sid_to_user.get(victim, victim), kills))
                                 report(True, kills=kills, shots=shots)
-                                # Kill Confirmed: ambil dog tag kalau ada (ktake)
+                                # Kill Confirmed: jadwalkan ambil dog tag (kado);
+                                # 2 tag pertama untuk dummy (partisipasi), sisanya utama
                                 wd = ev.get("wd")
                                 if isinstance(wd, dict) and wd.get("id") is not None:
-                                    try:
-                                        main_b._send({"t": "ktake", "id": wd["id"],
-                                                      "by": main_id})
-                                    except Exception:
-                                        pass
+                                    if first_enemy and dummy_tags_assigned < 2:
+                                        taker = first_enemy
+                                        dummy_tags_assigned += 1
+                                    else:
+                                        taker = main_login
+                                    tag_tasks.append({
+                                        "id": wd.get("id"),
+                                        "p": wd.get("p") or [0.0, 0.0, 0.0],
+                                        "taker": taker, "at": now,
+                                        "next_try": now + 0.2, "tries": 0,
+                                    })
                     elif t == "spawn":
                         eid = str(ev.get("id"))
                         if eid == main_id:
@@ -1217,6 +1226,17 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                         emit("BOT", "GO!")
                     elif t == "loadp":
                         emit("BOT", "memuat aset %s/%s" % (ev.get("n"), ev.get("of")))
+                    elif t == "ktake":
+                        tid = ev.get("id")
+                        by = str(ev.get("by"))
+                        emit("OK", "kado diambil: id=%s oleh %s (score %s)" % (
+                            tid, sid_to_user.get(by, by), ev.get("score")))
+                        tag_tasks[:] = [x for x in tag_tasks
+                                        if str(x["id"]) != str(tid)]
+                    elif t == "kgone":
+                        tid = ev.get("id")
+                        tag_tasks[:] = [x for x in tag_tasks
+                                        if str(x["id"]) != str(tid)]
                     elif t == "acct":
                         acct_now = ev.get("acct") or {}
                         if acct_now:
@@ -1241,19 +1261,62 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
             # posisi rutin: dummy bergerak pelan di sekitar titik awal, yang mati berhenti kirim
             if now >= next_state:
                 next_state = now + args.state_interval
+                main_tag_p = None
+                dummy_tag_p = {}
+                for task in tag_tasks:
+                    if task["taker"] == main_login:
+                        if main_tag_p is None:
+                            main_tag_p = task["p"]
+                    else:
+                        dummy_tag_p.setdefault(task["taker"], task["p"])
                 for uname, tb in battles.items():
                     is_main = (uname == main_login)
                     if is_main:
                         if not tb.dead:
-                            tb.send_state()
+                            if main_tag_p:
+                                tb.send_state(x=main_tag_p[0], y=main_tag_p[1],
+                                              z=main_tag_p[2])
+                            else:
+                                tb.send_state()
                     else:
                         if alive.get(str(tb.sid), True):
-                            idx = list(battles.keys()).index(uname)
-                            mx = math.sin(now * 0.7 + idx * 1.3) * 1.2
-                            mz = math.cos(now * 0.9 + idx * 1.1) * 1.2
-                            tb.send_state(x=mx, y=0.0, z=mz,
-                                          yaw=now % 6.283, weapon=tb.weapon,
-                                          moving=1)
+                            if uname in dummy_tag_p:
+                                p = dummy_tag_p[uname]
+                                tb.send_state(x=p[0], y=p[1], z=p[2],
+                                              yaw=0.0, weapon=tb.weapon, moving=1)
+                            else:
+                                idx = list(battles.keys()).index(uname)
+                                mx = math.sin(now * 0.7 + idx * 1.3) * 1.2
+                                mz = math.cos(now * 0.9 + idx * 1.1) * 1.2
+                                tb.send_state(x=mx, y=0.0, z=mz,
+                                              yaw=now % 6.283, weapon=tb.weapon,
+                                              moving=1)
+            # ambil dog tag (kado) setelah posisi di atas terkirim
+            for task in list(tag_tasks):
+                if now - task["at"] > 12.0:
+                    tag_tasks.remove(task)
+                    continue
+                if now < task["next_try"]:
+                    continue
+                taker = task["taker"]
+                if taker == main_login:
+                    taker_tb = main_b
+                    ready = not main_b.dead
+                else:
+                    taker_tb = battles.get(taker)
+                    ready = (taker_tb is not None
+                             and alive.get(str(taker_tb.sid), True))
+                if not ready:
+                    continue
+                try:
+                    taker_tb._send({"t": "ktake", "id": task["id"],
+                                    "by": str(taker_tb.sid)})
+                except Exception:
+                    pass
+                task["tries"] += 1
+                task["next_try"] = now + 0.35
+                if task["tries"] >= 6:
+                    tag_tasks.remove(task)
             # akun utama respawn kalau mati
             if main_b.dead and main_dead_since is not None and now - main_dead_since >= 1.5:
                 try:
