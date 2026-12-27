@@ -1,4 +1,5 @@
 """Probe cepat Kill Confirmed: ambil dog tag (ktake) setelah kill."""
+# dipakai untuk cek format ktake ke server pbmobile.ch
 import os
 import sys
 import time
