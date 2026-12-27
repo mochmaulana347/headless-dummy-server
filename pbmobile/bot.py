@@ -151,21 +151,6 @@ def _q8_msg(sid):
         return None
 
 
-def _send_shot_fx(tb):
-    try:
-        pos = getattr(tb, "pos", [0.0, 0.0, 0.0])
-        tb._send({
-            "t": "fx", "k": "shot", "id": tb.sid,
-            "ts": int(time.time() * 1000),
-            "o": [round(float(pos[0]), 2), round(float(pos[1]), 2),
-                  round(float(pos[2]), 2)],
-            "d": [0.0, 0.0, -1.0],
-            "w": int(getattr(tb, "weapon", 0) or 103004),
-        })
-    except Exception:
-        pass
-
-
 def _send_q8(tb):
     try:
         msg = _q8_msg(tb.sid)
@@ -682,7 +667,6 @@ def run_match(battle, my_id, weapon, dmg, args, seconds,
         if not battle.dead and now >= next_shot:
             target = pick_target(battle, max_dist=args.range)
             if target is not None:
-                _send_shot_fx(battle)
                 if args.head and (shots % 3 == 0):
                     battle.hit(target["id"], dmg=dmg * 2.5, head=True, weapon=weapon)
                     head_hits += 1
@@ -1250,6 +1234,14 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                             hp_map[victim] = 0.0
                             dead_since[victim] = now
                             next_spawn[victim] = now + 1.2
+                            # pemain yang mati mengirim kcskip supaya kill diproses
+                            vu = sid_to_user.get(victim)
+                            vtb = battles.get(vu) if vu else None
+                            if vtb is not None:
+                                try:
+                                    vtb.kcskip()
+                                except Exception:
+                                    pass
                             if killer == main_id:
                                 kills += 1
                                 deaths += 1
@@ -1310,16 +1302,19 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                             report(True, phase="match", account=main_login)
                             if store.find(main_login) is not None:
                                 store.save_profile(main_login, acct_now)
-            # kirim loaded ulang sampai server mengirim go (jaga-jaga paket hilang)
+            # kirim loaded ulang sekali kalau belum ada go (jaga-jaga paket hilang)
             if not go_seen and now >= next_loaded:
                 for uname, tb in battles.items():
-                    if loaded_sent.get(uname, 0) < 12:
+                    if loaded_sent.get(uname, 0) < 2:
                         try:
                             tb.send_loaded()
                         except Exception:
                             pass
                         loaded_sent[uname] = loaded_sent.get(uname, 0) + 1
                 next_loaded = now + 2.5
+            if main_b.closed_reason:
+                emit("BOT", "koneksi match tertutup: %s" % main_b.closed_reason)
+                end = min(end, now + 0.5)
             # posisi rutin: dummy bergerak pelan di sekitar titik awal, yang mati berhenti kirim
             if now >= next_state:
                 next_state = now + args.state_interval
@@ -1332,27 +1327,30 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                     else:
                         dummy_tag_p.setdefault(task["taker"], task["p"])
                 for uname, tb in battles.items():
-                    is_main = (uname == main_login)
-                    if is_main:
-                        if not tb.dead:
-                            if main_tag_p:
-                                tb.send_state(x=main_tag_p[0], y=main_tag_p[1],
-                                              z=main_tag_p[2])
-                            else:
-                                tb.send_state()
-                    else:
-                        if alive.get(str(tb.sid), True):
-                            if uname in dummy_tag_p:
-                                p = dummy_tag_p[uname]
-                                tb.send_state(x=p[0], y=p[1], z=p[2],
-                                              yaw=0.0, weapon=tb.weapon, moving=1)
-                            else:
-                                idx = list(battles.keys()).index(uname)
-                                mx = math.sin(now * 0.7 + idx * 1.3) * 1.2
-                                mz = math.cos(now * 0.9 + idx * 1.1) * 1.2
-                                tb.send_state(x=mx, y=0.0, z=mz,
-                                              yaw=now % 6.283, weapon=tb.weapon,
-                                              moving=1)
+                    try:
+                        is_main = (uname == main_login)
+                        if is_main:
+                            if not tb.dead:
+                                if main_tag_p:
+                                    tb.send_state(x=main_tag_p[0], y=main_tag_p[1],
+                                                  z=main_tag_p[2])
+                                else:
+                                    tb.send_state()
+                        else:
+                            if alive.get(str(tb.sid), True):
+                                if uname in dummy_tag_p:
+                                    p = dummy_tag_p[uname]
+                                    tb.send_state(x=p[0], y=p[1], z=p[2],
+                                                  yaw=0.0, weapon=tb.weapon, moving=1)
+                                else:
+                                    idx = list(battles.keys()).index(uname)
+                                    mx = math.sin(now * 0.7 + idx * 1.3) * 1.2
+                                    mz = math.cos(now * 0.9 + idx * 1.1) * 1.2
+                                    tb.send_state(x=mx, y=0.0, z=mz,
+                                                  yaw=now % 6.283, weapon=tb.weapon,
+                                                  moving=1)
+                    except Exception:
+                        pass
             # ambil dog tag (kado) setelah posisi di atas terkirim
             for task in list(tag_tasks):
                 if now - task["at"] > 13.0:
@@ -1392,7 +1390,6 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                     tb = meta["tb"]
                     if alive.get(str(tb.sid), True):
                         try:
-                            _send_shot_fx(tb)
                             tb.hit(main_id, dmg=meta["dmg"], weapon=meta["weapon"])
                             meta["hit_sent"] += 1
                             meta["next_hit"] = now + 4.0
@@ -1425,13 +1422,14 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                             best_hp = h
                             target = did
                     if target is not None:
-                        if args.head and shots % 3 == 0:
-                            _send_shot_fx(main_b)
-                            main_b.hit(target, dmg=dmg * 2.5, head=True, weapon=weapon)
-                            head_hits += 1
-                        else:
-                            _send_shot_fx(main_b)
-                            main_b.hit(target, dmg=dmg, weapon=weapon)
+                        try:
+                            if args.head and shots % 3 == 0:
+                                main_b.hit(target, dmg=dmg * 2.5, head=True, weapon=weapon)
+                                head_hits += 1
+                            else:
+                                main_b.hit(target, dmg=dmg, weapon=weapon)
+                        except Exception:
+                            pass
                         shots += 1
                         emit("HIT", "hit %s dmg %s" % (sid_to_user.get(target, target),
                                                        round(dmg, 1)))
