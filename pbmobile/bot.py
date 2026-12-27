@@ -1113,6 +1113,8 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                 tb.send_loaded()
             except Exception:
                 pass
+            emit("BOT", "sid %s: lobby=%s battle=%s" % (
+                cred["user"], sid0, tb.sid))
             battles[cred["user"]] = tb
         if main_login not in battles:
             emit("BOT", "koneksi battle akun utama gagal")
@@ -1260,6 +1262,10 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                     elif t == "go":
                         go_seen = True
                         emit("BOT", "GO!")
+                    elif t == "srly":
+                        emit("BOT", "srly: u=%s k=%s" % (ev.get("u"), ev.get("k")))
+                    elif t == "battle":
+                        emit("BOT", "battle: %s" % ev.get("battle"))
                     elif t == "loadp":
                         emit("BOT", "memuat aset %s/%s" % (ev.get("n"), ev.get("of")))
                     elif t == "ktag":

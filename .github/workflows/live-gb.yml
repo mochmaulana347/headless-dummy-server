@@ -13,11 +13,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Probe room publik (lihat kill/ktag pemain asli)
+      - name: Probe ktake kconf
         env:
           PB_TEST_USER: dmy376866
           PB_TEST_PASS: rahasia3774
-        run: python tests/probe_public.py
+          PB_GB_DUMMY_USER: dmy730418
+          PB_GB_DUMMY_PASS: rahasia5826
+        run: python tests/probe_tags.py
       - name: Tes live mode GB kconf 3 menit (cek EXP naik)
         if: false
         env:
