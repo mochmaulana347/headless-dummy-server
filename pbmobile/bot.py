@@ -151,22 +151,6 @@ def _q8_msg(sid):
         return None
 
 
-def _send_shot_fx(tb):
-    """Kirim event tembakan seperti client web (dipakai server untuk validasi)."""
-    try:
-        pos = getattr(tb, "pos", [0.0, 0.0, 0.0])
-        tb._send({
-            "t": "fx", "k": "shot", "id": tb.sid,
-            "ts": int(time.time() * 1000),
-            "o": [round(float(pos[0]), 2), round(float(pos[1]), 2),
-                  round(float(pos[2]), 2)],
-            "d": [0.0, 0.0, -1.0],
-            "w": int(getattr(tb, "weapon", 0) or 103004),
-        })
-    except Exception:
-        pass
-
-
 def _send_q8(tb):
     try:
         msg = _q8_msg(tb.sid)
@@ -1167,6 +1151,9 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
         if g.get("ends") and now_srv:
             battle_end = time.time() + (float(g["ends"]) - now_srv)
         end = t0 + args.seconds
+        if battle_end:
+            # mode GB: tunggu match selesai di server supaya hadiah/EXP diproses
+            end = max(end, battle_end + 15.0)
         next_state = 0.0
         next_hit = t0 + 0.5
         next_loaded = t0 + 1.0
@@ -1406,7 +1393,6 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                     tb = meta["tb"]
                     if alive.get(str(tb.sid), True):
                         try:
-                            _send_shot_fx(tb)
                             tb.hit(main_id, dmg=meta["dmg"], weapon=meta["weapon"])
                             meta["hit_sent"] += 1
                             meta["next_hit"] = now + 4.0
@@ -1440,7 +1426,6 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                             target = did
                     if target is not None:
                         try:
-                            _send_shot_fx(main_b)
                             if args.head and shots % 3 == 0:
                                 main_b.hit(target, dmg=dmg * 2.5, head=True, weapon=weapon)
                                 head_hits += 1

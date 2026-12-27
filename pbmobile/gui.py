@@ -2327,7 +2327,7 @@ class App(tk.Tk):
         self.var_kills.set("50")
         self.var_minutes.set("5")
         self.var_map.set("Construction")
-        self.var_seconds.set("300")
+        self.var_seconds.set("360")
         self.var_gb_enemies.set("1")
         self.var_gb_teammates.set("0")
         self._update_bot_mode()
