@@ -30,7 +30,7 @@ def main():
     dummy = {"user": du, "password": dp, "device": acc.get("device"),
              "fp": acc.get("fp")}
     state = {"tags": 0, "dummy_tags": 0, "dummy_hit": 0, "kills": 0, "exp": 0,
-             "loaded": 0, "go": 0, "loadp": 0, "ktag": 0}
+             "loaded": 0, "go": 0, "loadp": 0, "ktag": 0, "sids": []}
 
     def capture(tag, text):
         log(tag, text)
@@ -51,6 +51,8 @@ def main():
             state["loadp"] += 1
         if "kado jatuh" in s or "ktag" in s:
             state["ktag"] += 1
+        if "sid " in s or "srly" in s or "battle:" in s:
+            state["sids"].append(s)
 
     def on_stats(st):
         state["kills"] = max(state["kills"], int(st.get("kills") or 0))
@@ -69,6 +71,8 @@ def main():
               code, time.time() - t0, state["kills"], state["tags"],
               state["dummy_hit"], state["exp"], state["loaded"], state["go"],
               state["loadp"], state["ktag"]))
+    for s in state["sids"][:10]:
+        print("SID:", s)
     return 0
 
 
