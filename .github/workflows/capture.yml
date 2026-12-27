@@ -1,11 +1,13 @@
 name: capture
 
 on:
+  push:
   workflow_dispatch:
 
 jobs:
   capture:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -15,8 +17,5 @@ jobs:
         run: |
           pip install playwright
           playwright install --with-deps chromium
-      - name: Tangkap frame WebSocket
-        env:
-          PB_TEST_USER: dmy376866
-          PB_TEST_PASS: rahasia3774
-        run: python tests/capture_ws.py
+      - name: Tangkap frame live match
+        run: python tests/spectate_ws.py
