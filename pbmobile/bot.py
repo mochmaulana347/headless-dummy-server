@@ -1293,7 +1293,7 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                                               moving=1)
             # ambil dog tag (kado) setelah posisi di atas terkirim
             for task in list(tag_tasks):
-                if now - task["at"] > 12.0:
+                if now - task["at"] > 13.0:
                     tag_tasks.remove(task)
                     continue
                 if now < task["next_try"]:
@@ -1314,9 +1314,7 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                 except Exception:
                     pass
                 task["tries"] += 1
-                task["next_try"] = now + 0.35
-                if task["tries"] >= 6:
-                    tag_tasks.remove(task)
+                task["next_try"] = now + 0.4
             # akun utama respawn kalau mati
             if main_b.dead and main_dead_since is not None and now - main_dead_since >= 1.5:
                 try:
