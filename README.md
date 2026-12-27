@@ -136,6 +136,11 @@ ditangkap lewat Playwright.
   mengirim `ktake` (kado pertama untuk dummy, sisanya untuk akun utama).
   Tes live (room kustom kconf 3 menit) membuktikan EXP dan gold akun utama
   bertambah +44 EXP / +22 gold per match (dan akun dummy juga dapat EXP);
+  EXP baru masuk setelah server mengirim `end` + `acct` (diverifikasi:
+  EXP 132 → 176). Karena itu bot GB selalu menunggu match selesai di server
+  (`game.ends - game.now` + jeda), bukan berhenti di durasi yang diset bot —
+  kalau bot keluar lebih dulu, `result` dikirim sebelum match berakhir dan
+  EXP tidak bertambah. Preset GB di GUI 360 detik (room 5 menit).
   di room kustom tersebut server belum mengirim event `ktag`/`ktake`
   (kill event berisi `kn/vd/score` 0), jadi EXP masuk lewat partisipasi
   dummy + laporan `result`. Kalau server mengirim `ktag` (mis. di room lain),
