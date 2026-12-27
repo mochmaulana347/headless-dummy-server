@@ -53,6 +53,9 @@ def main():
             state["ktag"] += 1
         if "sid " in s or "srly" in s or "battle:" in s:
             state["sids"].append(s)
+        if '"t":"wpick"' in s or '"t": "wpick"' in s:
+            state["ktag"] += 1
+            print("WPICK:", s[:300], flush=True)
 
     def on_stats(st):
         state["kills"] = max(state["kills"], int(st.get("kills") or 0))

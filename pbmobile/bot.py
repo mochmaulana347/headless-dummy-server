@@ -1368,6 +1368,7 @@ def run_gb(args, dummies=None, logger=None, stop_event=None, on_stats=None):
                 try:
                     taker_tb._send({"t": "ktake", "id": task["id"],
                                     "by": str(taker_tb.sid)})
+                    taker_tb._send({"t": "wpick", "id": task["id"]})
                 except Exception:
                     pass
                 task["tries"] += 1
